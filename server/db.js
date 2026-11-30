@@ -11,12 +11,10 @@ const isPostgres = /^postgres(ql)?:\/\//i.test(DATABASE_URL);
 
 let sqliteDb = null;
 let pgPool = null;
-const migrationContext = new AsyncLocalStorage();
+const transactionContext = new AsyncLocalStorage();
 let migrationPromise = null;
-
-function postgresQuery(sql, params) {
-  return (migrationContext.getStore()?.client || pgPool).query(sql, params);
-}
+let sqliteQueue = Promise.resolve();
+let sqliteUnsafe = null;
 
 if (isPostgres) {
   const { Pool } = require('pg');
@@ -572,26 +570,356 @@ function getSqlite(sql, params = []) {
   });
 }
 
+function transactionError(transactionCode, message, cause) {
+  const error = new Error(message, cause === undefined ? undefined : { cause });
+  error.transactionCode = transactionCode;
+  error.code = cause?.code ?? transactionCode;
+  return error;
+}
+
+function attachTransactionDetail(error, key, value) {
+  if (error instanceof Error && Object.isExtensible(error) && !(key in error)) {
+    Object.defineProperty(error, key, { value, configurable: true });
+  }
+}
+
+function recordFailure(owner, error) {
+  owner.failure ??= { error };
+}
+
+function rollbackOnly(owner) {
+  return transactionError('TX_ROLLBACK_ONLY', 'Transaction is marked rollback-only', owner.failure.error);
+}
+
+function assertActive(frame) {
+  if (frame.closed || frame.owner.closing) {
+    throw transactionError('TX_SCOPE_CLOSED', 'Transaction scope has already closed');
+  }
+  if (frame.owner.failure) throw rollbackOnly(frame.owner);
+}
+
+function requireBusinessTransaction(expectedOwner) {
+  const frame = transactionContext.getStore();
+  if (frame) assertActive(frame);
+  if (!frame || frame.owner.kind !== 'business'
+      || (expectedOwner !== undefined && expectedOwner !== frame.owner.token)) {
+    const error = transactionError('TX_CONTEXT_REQUIRED', 'The owning business transaction is required');
+    if (frame?.owner.kind === 'business') recordFailure(frame.owner, error);
+    throw error;
+  }
+  return frame.owner.token;
+}
+
+function requireNoOwner(message) {
+  const frame = transactionContext.getStore();
+  if (!frame) return;
+  assertActive(frame);
+  const error = transactionError('TX_CONTEXT_REQUIRED', message);
+  if (frame.owner.kind === 'business') recordFailure(frame.owner, error);
+  throw error;
+}
+
+function withSqliteLock(callback, { allowUnsafe = false } = {}) {
+  const work = sqliteQueue.then(() => {
+    if (sqliteUnsafe && !allowUnsafe) {
+      throw transactionError('TX_CONNECTION_UNSAFE', 'SQLite connection is unavailable', sqliteUnsafe);
+    }
+    return callback();
+  });
+  sqliteQueue = work.catch(() => {});
+  return work;
+}
+
+const transactionControls = new Set(['BEGIN', 'COMMIT', 'END', 'ABORT', 'ROLLBACK', 'SAVEPOINT', 'RELEASE']);
+
+function skipSqlTrivia(sql, offset) {
+  while (offset < sql.length) {
+    if (/[\s;]/.test(sql[offset])) {
+      offset += 1;
+    } else if (sql.startsWith('--', offset)) {
+      offset += /^--[^\r\n]*/.exec(sql.slice(offset))[0].length;
+    } else if (sql.startsWith('/*', offset)) {
+      let depth = 1;
+      offset += 2;
+      // PostgreSQL block comments nest. SQLite ends the comment at the first */.
+      while (depth && offset < sql.length) {
+        if (sql.startsWith('*/', offset)) {
+          depth -= 1;
+          offset += 2;
+        } else if (isPostgres && sql.startsWith('/*', offset)) {
+          depth += 1;
+          offset += 2;
+        } else {
+          offset += 1;
+        }
+      }
+    } else {
+      break;
+    }
+  }
+  return offset;
+}
+
+function isTransactionControl(sql) {
+  if (typeof sql !== 'string') return false;
+  let offset = 0;
+  function nextWord() {
+    offset = skipSqlTrivia(sql, offset);
+    const word = /^[a-z]+\b/i.exec(sql.slice(offset))?.[0] ?? '';
+    offset += word.length;
+    return word.toUpperCase();
+  }
+
+  const first = nextWord();
+  if (transactionControls.has(first)) return true;
+  if (first === 'START' || first === 'PREPARE') return nextWord() === 'TRANSACTION';
+  if (first !== 'SET') return false;
+  const second = nextWord();
+  return second === 'TRANSACTION'
+    || (second === 'SESSION' && nextWord() === 'CHARACTERISTICS' && nextWord() === 'AS' && nextWord() === 'TRANSACTION');
+}
+
+function dispatchStatement(sql, execute) {
+  const frame = transactionContext.getStore();
+  if (frame) assertActive(frame);
+  if (isTransactionControl(sql)) {
+    const error = transactionError('TX_CONTEXT_REQUIRED', 'Transaction control is reserved for the database adapter');
+    if (frame?.owner.kind === 'business') recordFailure(frame.owner, error);
+    throw error;
+  }
+  if (!frame) {
+    return isPostgres ? execute(pgPool, true) : withSqliteLock(() => execute(null));
+  }
+
+  const { owner } = frame;
+  frame.pending += 1;
+  const work = owner.commands.then(() => {
+    // A queued command can outlive the callback that admitted it.
+    assertActive(frame);
+    return execute(owner.client, owner.kind === 'business');
+  }).catch(error => {
+    if (owner.kind === 'business') recordFailure(owner, error);
+    throw error;
+  }).finally(() => {
+    frame.pending -= 1;
+  });
+  owner.commands = work.catch(() => {});
+  return work;
+}
+
+function queryPostgresStatement(client, sql, params, singleStatement) {
+  const text = toPostgresSql(sql);
+  // Extended protocol enforces one statement even when the parameter list is empty.
+  return singleStatement ? client.query({ text, values: params, queryMode: 'extended' }) : client.query(text, params);
+}
+
 async function run(sql, params = []) {
-  if (!isPostgres) return runSqlite(sql, params);
-  const result = await postgresQuery(toPostgresSql(withReturningId(sql)), params);
-  return {
-    changes: result.rowCount,
-    lastID: result.rows?.[0]?.id,
-    rowCount: result.rowCount,
+  return dispatchStatement(sql, async (client, singleStatement) => {
+    if (!isPostgres) return runSqlite(sql, params);
+    const result = await queryPostgresStatement(client, withReturningId(sql), params, singleStatement);
+    return {
+      changes: result.rowCount,
+      lastID: result.rows?.[0]?.id,
+      rowCount: result.rowCount,
+    };
+  });
+}
+
+function normalizeServiceTransactionRow(row) {
+  if (!row) return row;
+  const normalized = { ...row };
+  for (const key of Object.keys(normalized)) {
+    if (!key.includes('_')) continue;
+    const alias = key.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
+    if (normalized[alias] === undefined) normalized[alias] = normalized[key];
+  }
+  return normalized;
+}
+
+function rowNormalizer(serviceView) {
+  return serviceView && transactionContext.getStore()?.owner.kind === 'business'
+    ? normalizeServiceTransactionRow : normalizePostgresRow;
+}
+
+async function all(sql, params = [], { serviceView = false } = {}) {
+  const normalizeRow = rowNormalizer(serviceView);
+  return dispatchStatement(sql, async (client, singleStatement) => {
+    if (!isPostgres) return allSqlite(sql, params);
+    const result = await queryPostgresStatement(client, sql, params, singleStatement);
+    return result.rows.map(normalizeRow);
+  });
+}
+
+async function get(sql, params = [], { serviceView = false } = {}) {
+  const normalizeRow = rowNormalizer(serviceView);
+  return dispatchStatement(sql, async (client, singleStatement) => {
+    if (!isPostgres) return getSqlite(sql, params);
+    const result = await queryPostgresStatement(client, sql, params, singleStatement);
+    return normalizeRow(result.rows[0]);
+  });
+}
+
+function createFrame(owner) {
+  return { owner, closed: false, child: null, pending: 0 };
+}
+
+function closeFrame(frame) {
+  frame.closed = true;
+  if (frame.pending || frame.child) {
+    recordFailure(frame.owner, transactionError(
+      'TX_PENDING_WORK', 'Transaction callback finished with unsettled work'
+    ));
+  }
+}
+
+function runTransactionCallback(frame, callback) {
+  return transactionContext.run(frame, () => {
+    const result = callback();
+    // A synchronous callback can schedule a microtask before returning.
+    // Close its scope before yielding to that work.
+    if (typeof result?.then !== 'function') closeFrame(frame);
+    return result;
+  });
+}
+
+async function nestedTransaction(parent, callback) {
+  const { owner } = parent;
+  if (parent.child) {
+    const error = transactionError('TX_NESTED_OVERLAP', 'Overlapping nested transactions are unsupported');
+    recordFailure(owner, error);
+    throw error;
+  }
+
+  const frame = createFrame(owner);
+  parent.child = frame;
+  try {
+    return await runTransactionCallback(frame, callback);
+  } catch (error) {
+    recordFailure(owner, error);
+    throw error;
+  } finally {
+    closeFrame(frame);
+    parent.child = null;
+  }
+}
+
+function isKnownCommitRejection(error) {
+  const code = error?.code ?? '';
+  if (!isPostgres) return /^SQLITE_(?:BUSY|LOCKED|CONSTRAINT)(?:_|$)/.test(code);
+  return /^(?:23[A-Z0-9]{3}|40001|40P01|25P02)$/.test(code);
+}
+
+async function runOwnedTransaction(kind, callback) {
+  const client = isPostgres ? await pgPool.connect() : null;
+  const owner = {
+    kind, client, token: Symbol('transaction owner'), closing: false, failure: null,
+    commands: Promise.resolve(),
   };
+  const frame = createFrame(owner);
+  const control = sql => client ? client.query(sql) : runSqlite(sql);
+  const begin = client ? 'BEGIN' : kind === 'migration' ? 'BEGIN IMMEDIATE' : 'BEGIN TRANSACTION';
+  // A rejected PostgreSQL BEGIN may still warrant rollback on this checked-out client.
+  let needsRollback = Boolean(client);
+  let unsafe = null;
+  let primaryFailure = null;
+
+  try {
+    try {
+      await control(begin);
+      needsRollback = true;
+    } catch (error) {
+      if (!client && !/^SQLITE_(?:BUSY|LOCKED)(?:_|$)/.test(error?.code ?? '')) unsafe = error;
+      throw error;
+    }
+
+    if (client && kind === 'migration') {
+      // Preserve PR #11's serialization before either process inspects the schema.
+      await client.query('SELECT pg_advisory_xact_lock($1, $2)', [731091, 3]);
+    }
+
+    let result;
+    try {
+      result = await runTransactionCallback(frame, callback);
+    } catch (error) {
+      recordFailure(owner, error);
+    }
+    closeFrame(frame);
+    owner.closing = true;
+    await owner.commands;
+    if (owner.failure) {
+      const { error } = owner.failure;
+      if (kind === 'business') attachTransactionDetail(error, 'transactionCode', 'TX_ROLLBACK_ONLY');
+      throw error;
+    }
+
+    let committed;
+    try {
+      committed = await control('COMMIT');
+    } catch (error) {
+      if (isKnownCommitRejection(error)) {
+        attachTransactionDetail(error, 'transactionCode', 'TX_ROLLBACK_ONLY');
+        throw error;
+      }
+      unsafe = transactionError('TX_COMMIT_UNKNOWN', 'Transaction commit outcome is unknown', error);
+      // A PostgreSQL connection with an unconfirmed commit must be discarded.
+      // An unsafe SQLite handle stays quarantined even if cleanup succeeds.
+      needsRollback = !client;
+      throw unsafe;
+    }
+
+    needsRollback = false;
+    if (client && committed?.command !== 'COMMIT') {
+      if (committed?.command === 'ROLLBACK') {
+        throw transactionError('TX_ROLLBACK_ONLY', 'PostgreSQL rolled back instead of committing');
+      }
+      unsafe = transactionError('TX_COMMIT_UNKNOWN', 'PostgreSQL did not confirm transaction commit');
+      throw unsafe;
+    }
+    return result;
+  } catch (error) {
+    primaryFailure = { error };
+    if (needsRollback) {
+      try {
+        const rollback = await control('ROLLBACK');
+        if (client && rollback?.command !== 'ROLLBACK') {
+          throw transactionError('TX_CONNECTION_UNSAFE', 'PostgreSQL did not confirm transaction rollback');
+        }
+      } catch (cleanupError) {
+        unsafe ??= cleanupError;
+        attachTransactionDetail(error, 'cleanupError', cleanupError);
+      }
+    }
+    if (!client && unsafe) sqliteUnsafe = unsafe;
+    throw error;
+  } finally {
+    frame.closed = true;
+    owner.closing = true;
+    if (client) {
+      try {
+        client.release(unsafe || undefined);
+      } catch (cleanupError) {
+        if (!primaryFailure) {
+          const error = transactionError('TX_CONNECTION_UNSAFE', 'Transaction committed but client release failed', cleanupError);
+          error.transactionOutcome = 'COMMITTED';
+          throw error;
+        }
+        attachTransactionDetail(primaryFailure.error, 'cleanupError', cleanupError);
+      }
+    }
+  }
 }
 
-async function all(sql, params = []) {
-  if (!isPostgres) return allSqlite(sql, params);
-  const result = await postgresQuery(toPostgresSql(sql), params);
-  return result.rows.map(normalizePostgresRow);
+function startTransaction(kind, callback) {
+  return isPostgres
+    ? runOwnedTransaction(kind, callback)
+    : withSqliteLock(() => runOwnedTransaction(kind, callback));
 }
 
-async function get(sql, params = []) {
-  if (!isPostgres) return getSqlite(sql, params);
-  const result = await postgresQuery(toPostgresSql(sql), params);
-  return normalizePostgresRow(result.rows[0]);
+async function transaction(callback) {
+  const frame = transactionContext.getStore();
+  if (!frame) return startTransaction('business', callback);
+  requireBusinessTransaction();
+  return nestedTransaction(frame, callback);
 }
 
 async function createTables() {
@@ -4400,38 +4728,10 @@ async function migrateSchema() {
   await seedMessageTemplates();
 }
 
-async function migrateAtomically() {
-  if (!isPostgres) {
-    await runSqlite('BEGIN IMMEDIATE');
-    try {
-      await migrateSchema();
-      await runSqlite('COMMIT');
-    } catch (error) {
-      await runSqlite('ROLLBACK').catch(() => {});
-      throw error;
-    }
-    return;
-  }
-
-  const client = await pgPool.connect();
-  try {
-    await client.query('BEGIN');
-    // Serialize independent API processes before either inspects or changes schema.
-    // PostgreSQL releases the lock automatically on commit, rollback or disconnect.
-    await client.query('SELECT pg_advisory_xact_lock($1, $2)', [731091, 3]);
-    await migrationContext.run({ client }, migrateSchema);
-    await client.query('COMMIT');
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => {});
-    throw error;
-  } finally {
-    client.release();
-  }
-}
-
 async function migrate() {
+  requireNoOwner('Startup migration must own a separate transaction');
   if (migrationPromise) return migrationPromise;
-  migrationPromise = migrateAtomically();
+  migrationPromise = startTransaction('migration', migrateSchema);
   try {
     return await migrationPromise;
   } finally {
@@ -4440,9 +4740,13 @@ async function migrate() {
 }
 
 async function close() {
+  // An owner cannot await cleanup of the driver it still holds.
+  requireNoOwner('Database cleanup requires an unowned context');
   if (pgPool) await pgPool.end();
   if (sqliteDb) {
-    await new Promise((resolve, reject) => sqliteDb.close((err) => (err ? reject(err) : resolve())));
+    await withSqliteLock(() => new Promise((resolve, reject) => {
+      sqliteDb.close(error => error ? reject(error) : resolve());
+    }), { allowUnsafe: true });
   }
 }
 
@@ -4451,6 +4755,8 @@ module.exports = {
   run,
   all,
   get,
+  transaction,
+  requireBusinessTransaction,
   migrate,
   migrateFeeStructureTemplates,
   migrateFeeFlowHardening,
