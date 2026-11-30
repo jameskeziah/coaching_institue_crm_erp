@@ -1,28 +1,110 @@
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const fs = require('node:fs/promises');
+const { isIPv4 } = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { Client } = require('pg');
 
-async function createPostgresFixture() {
-  const url = new URL(process.env.POSTGRES_TEST_ADMIN_URL || 'about:blank');
-  const dedicatedLocalRoot = process.env.A1_TEST_PG_DATA_DIR;
-  const dedicatedCi = process.env.GITHUB_ACTIONS === 'true'
-    && url.username === 'institute_migration_test' && (url.port || '5432') === '5432';
+const CI_POSTGRES_PORT = '5432';
+const CONTAINER_ID = /^[a-f0-9]{64}$/;
+const SYSTEM_IDENTIFIER = /^[1-9]\d{0,19}$/;
+
+function isContainerAddress(address) {
+  return typeof address === 'string' && isIPv4(address)
+    && address !== '0.0.0.0' && !address.startsWith('127.');
+}
+
+function validateCiService(container, { id, network, port }) {
+  assert.match(id || '', CONTAINER_ID, 'Missing or invalid CI PostgreSQL service container ID.');
+  assert.equal(container.Id, id, 'Docker did not identify the configured CI PostgreSQL service.');
+  assert.ok(container.State?.Running && container.State.Health?.Status === 'healthy',
+    'The CI PostgreSQL service must be running and healthy.');
+  assert.equal(port, CI_POSTGRES_PORT, 'Unexpected CI PostgreSQL published port.');
+
+  const networks = Object.entries(container.NetworkSettings?.Networks || {});
+  assert.equal(networks.length, 1, 'Expected exactly one CI PostgreSQL service network.');
+  const [[name, attachment]] = networks;
+  assert.ok(network && (name === network || attachment?.NetworkID === network),
+    'Docker network does not match the CI job service network.');
+  assert.ok(isContainerAddress(attachment?.IPAddress), 'Missing CI PostgreSQL service IPv4 address.');
+
+  const bindings = container.NetworkSettings?.Ports?.['5432/tcp'];
+  assert.ok(Array.isArray(bindings) && bindings.every(binding => binding.HostPort === port),
+    'Docker port mapping does not match the CI service port.');
+  const ipv4 = bindings.filter(binding => ['0.0.0.0', '127.0.0.1'].includes(binding.HostIp));
+  const ipv6 = bindings.filter(binding => binding.HostIp === '::');
+  assert.ok(ipv4.length === 1 && ipv6.length <= 1 && ipv4.length + ipv6.length === bindings.length,
+    'Expected one runner IPv4 binding and at most one wildcard IPv6 binding for CI PostgreSQL.');
+  return attachment.IPAddress;
+}
+
+function parseCiSystemIdentifier(output) {
+  const matches = [...output.matchAll(/^Database system identifier:[ \t]+([1-9]\d{0,19})[ \t]*\r?$/gm)];
+  assert.equal(matches.length, 1, 'Expected one PostgreSQL system identifier from the CI service.');
+  return matches[0][1];
+}
+
+function docker(args) {
+  try {
+    return execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000 });
+  } catch {
+    throw new Error('Unable to read PostgreSQL identity from the configured CI service container.');
+  }
+}
+
+async function recordCiIdentity(env) {
+  const { A1_PG_SERVICE_ID: id, A1_PG_SERVICE_NETWORK: network, A1_PG_SERVICE_PORT: port } = env;
+  assert.ok(env.GITHUB_ACTIONS === 'true' && env.GITHUB_ENV, 'CI PostgreSQL identity requires the GitHub Actions job environment.');
+  assert.match(id || '', CONTAINER_ID, 'Missing or invalid CI PostgreSQL service container ID.');
+  assert.ok(network && port === CI_POSTGRES_PORT, 'Missing or invalid CI PostgreSQL service network or published port.');
+  const format = '{"Id":{{json .Id}},"State":{"Running":{{json .State.Running}},'
+    + '"Health":{"Status":{{json .State.Health.Status}}}},"NetworkSettings":'
+    + '{"Networks":{{json .NetworkSettings.Networks}},"Ports":{{json .NetworkSettings.Ports}}}}';
+  const container = JSON.parse(docker(['container', 'inspect', '--format', format, id]));
+  const serverAddress = validateCiService(container, { id, network, port });
+  // Read the system identifier from the service filesystem, independently of the runner's TCP connection.
+  const systemIdentifier = parseCiSystemIdentifier(docker(['exec', '--user', 'postgres', '--env', 'LC_ALL=C', id, 'pg_controldata']));
+  const identity = JSON.stringify({ containerId: id, serverAddress, systemIdentifier, port: Number(port) });
+  await fs.appendFile(env.GITHUB_ENV, `A1_TEST_PG_CI_IDENTITY=${identity}\n`);
+}
+
+function readCiIdentity(env, url) {
+  assert.ok(env.GITHUB_ACTIONS === 'true' && url.username === 'institute_migration_test'
+    && (url.port || CI_POSTGRES_PORT) === CI_POSTGRES_PORT, 'A1 requires the dedicated CI PostgreSQL service.');
+  assert.match(env.A1_PG_SERVICE_ID || '', CONTAINER_ID, 'Missing or invalid CI PostgreSQL service container ID.');
+  let identity;
+  try {
+    identity = JSON.parse(env.A1_TEST_PG_CI_IDENTITY || '');
+  } catch {
+    throw new Error('Missing or invalid CI PostgreSQL identity evidence.');
+  }
+  assert.ok(identity?.containerId === env.A1_PG_SERVICE_ID
+    && isContainerAddress(identity.serverAddress)
+    && typeof identity.systemIdentifier === 'string' && SYSTEM_IDENTIFIER.test(identity.systemIdentifier)
+    && identity.port === Number(CI_POSTGRES_PORT), 'Missing or invalid CI PostgreSQL identity evidence.');
+  return identity;
+}
+
+async function createPostgresFixture(env = process.env, PgClient = Client) {
+  const url = new URL(env.POSTGRES_TEST_ADMIN_URL || 'about:blank');
+  const dedicatedLocalRoot = env.A1_TEST_PG_DATA_DIR;
   assert.ok(['postgres:', 'postgresql:'].includes(url.protocol)
     && url.hostname === '127.0.0.1' && url.pathname === '/postgres'
     && !url.search && !url.hash, 'A1 requires a disposable loopback PostgreSQL target.');
-  assert.ok(dedicatedLocalRoot || dedicatedCi, 'A1 requires a verified local data directory or the dedicated CI service.');
+  assert.ok(!dedicatedLocalRoot || (env.GITHUB_ACTIONS !== 'true'
+    && !env.A1_PG_SERVICE_ID && !env.A1_TEST_PG_CI_IDENTITY), 'A1 local and CI PostgreSQL identities must be separate.');
   const expected = dedicatedLocalRoot ? await fs.realpath(dedicatedLocalRoot) : null;
   if (expected) {
     assert.equal(path.basename(expected), 'pgdata');
     assert.match(path.basename(path.dirname(expected)), /^institute-a1-disposable-[a-f0-9]{16}$/);
     assert.match(url.username, /^institute_a1_[a-f0-9]{16}$/);
   }
+  const ci = expected ? null : readCiIdentity(env, url);
 
-  const admin = new Client({ connectionString: url.toString(), connectionTimeoutMillis: 5000 });
+  const admin = new PgClient({ connectionString: url.toString(), connectionTimeoutMillis: 5000 });
   const name = `institute_a1_test_${randomBytes(8).toString('hex')}`;
   try {
     await admin.connect();
@@ -33,11 +115,15 @@ async function createPostgresFixture() {
       current_setting('data_directory') AS directory`);
     assert.equal(identity.database, 'postgres');
     assert.equal(identity.username, url.username);
-    assert.equal(identity.host, '127.0.0.1');
-    assert.equal(identity.port, Number(url.port || 5432));
+    assert.equal(identity.host, ci?.serverAddress ?? '127.0.0.1', 'Unexpected PostgreSQL server address.');
+    assert.equal(identity.port, ci?.port ?? Number(url.port || 5432));
     assert.match(identity.version, /^18\d{4}$/);
     assert.equal(identity.isolation, 'read committed');
     if (expected) assert.equal(await fs.realpath(identity.directory), expected);
+    if (ci) {
+      const { rows: [control] } = await admin.query('SELECT system_identifier::text AS "systemIdentifier" FROM pg_catalog.pg_control_system()');
+      assert.equal(control?.systemIdentifier, ci.systemIdentifier, 'Unexpected CI PostgreSQL cluster system identifier.');
+    }
     await admin.query(`CREATE DATABASE "${name}"`);
   } catch (error) {
     await admin.end();
@@ -120,4 +206,11 @@ async function withA1Fixture(engine, callback) {
   }
 }
 
-module.exports = { withA1Fixture };
+if (require.main === module) {
+  recordCiIdentity(process.env).catch(error => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { withA1Fixture, createPostgresFixture, validateCiService, parseCiSystemIdentifier };
