@@ -140,6 +140,8 @@ const cases = {
   },
   'TX-08 awaited ordinary batches preserve dispatch and result order': async ({ raw, service, write, labels }) => {
     await service.transaction(async () => {
+      // The later batch enters after the callback has returned its Promise.
+      assert.equal(await service.get(selectSql), undefined);
       const results = await Promise.all([write('first'), write('second', raw), write('third')]);
       assert.deepEqual(results.map(result => result.lastID), [1, 2, 3]);
       assert.deepEqual(await Promise.all([service.all(selectSql), raw.all(selectSql)]), [
@@ -148,6 +150,12 @@ const cases = {
       ]);
     });
     assert.deepEqual(await labels(), ['first', 'second', 'third']);
+    const direct = await service.transaction(async () => {
+      await Promise.resolve();
+      return write('direct result after await', raw);
+    });
+    assert.equal(direct.lastID, 4);
+    assert.deepEqual(await labels(), ['first', 'second', 'third', 'direct result after await']);
   },
   'TX-08 missing ownership and direct transaction control fail closed': async ({ raw, service, write, labels }, engine) => {
     assert.throws(() => raw.requireBusinessTransaction(), hasCode('TX_CONTEXT_REQUIRED'));
@@ -308,6 +316,119 @@ cases['TX-10 rejected async callbacks preserve the first cause and block detache
     assert.deepEqual(await labels(), ['independent after asynchronous failure']);
   };
 
+async function verifyDetachedSql({ raw, service, write, labels }, engine, startOwner, rejects, expectedWrites = 0) {
+  const detached = Promise.withResolvers();
+  const marker = '/* A1_DETACHED_SQL */';
+  const attempt = () => {
+    // Invoke each adapter directly in the scheduled microtask. An extra promise
+    // hop here would miss the native Promise and thenable adoption windows.
+    detached.resolve(Promise.allSettled([
+      raw.run(`${writeSql} ${marker}`, ['detached raw']), service.run(`${writeSql} ${marker}`, ['detached service']),
+      raw.get(`${selectSql} ${marker}`), service.get(`${selectSql} ${marker}`),
+      raw.all(`${selectSql} ${marker}`), service.all(`${selectSql} ${marker}`),
+    ]));
+  };
+  const begin = engine === 'postgres' ? 'BEGIN' : 'BEGIN TRANSACTION';
+  await observeDriverStatements(raw, engine, async statements => {
+    const [owner] = await Promise.allSettled([startOwner(attempt)]);
+    const outcomes = await detached.promise;
+    assert.equal(statements.some(statement => statement.includes(marker)), false, 'detached SQL reached the driver');
+    assert.equal(statements[0], begin);
+    assert.equal(statements.at(-1), 'ROLLBACK');
+    assert.equal(statements.length, expectedWrites + 2);
+    for (const statement of statements.slice(1, -1)) assert.match(statement, /^INSERT INTO a1_tx_markers /);
+    assert.equal(owner.status, 'rejected', 'owner reported success with pending detached SQL');
+    assert.ok(rejects(owner.reason), 'owner rejection lost the first failure or pending-work classification');
+    for (const [index, outcome] of outcomes.entries()) {
+      assert.equal(outcome.status, 'rejected', `detached SQL operation ${index + 1} succeeded`);
+      assert.equal(code(outcome.reason), 'TX_SCOPE_CLOSED');
+    }
+  });
+  assert.deepEqual(await labels(), []);
+  await service.transaction(() => write('independent after denied SQL', raw));
+  assert.deepEqual(await labels(), ['independent after denied SQL']);
+}
+
+cases['TX-09 immediate async completion denies direct raw and service SQL'] = (context, engine) =>
+  verifyDetachedSql(context, engine, (late) => context.service.transaction(async () => {
+    queueMicrotask(late);
+    return 'done';
+  }), hasCode('TX_PENDING_WORK'));
+
+cases['TX-09 async completion after an awaited write denies direct raw and service SQL'] = (context, engine) =>
+  verifyDetachedSql(context, engine, (late) => context.service.transaction(async () => {
+    await context.write('provisional before completion');
+    queueMicrotask(late);
+    return 'done';
+  }), hasCode('TX_PENDING_WORK'), 1);
+
+cases['TX-09 native async adoption of a fulfilled Promise denies direct raw and service SQL'] = (context, engine) => {
+  const fulfilledOutside = Promise.resolve('done');
+  return verifyDetachedSql(context, engine, (late) => context.service.transaction(async () => {
+    queueMicrotask(late);
+    return fulfilledOutside;
+  }), hasCode('TX_PENDING_WORK'));
+};
+
+cases['TX-09 ordinary return of a fulfilled Promise denies direct raw and service SQL'] = (context, engine) => {
+  const fulfilledOutside = Promise.resolve('done');
+  return verifyDetachedSql(context, engine, (late) => context.service.transaction(() => {
+    queueMicrotask(late);
+    return fulfilledOutside;
+  }), hasCode('TX_PENDING_WORK'));
+};
+
+cases['TX-09 synchronously resolving thenable denies detached SQL and retains ownership of awaited SQL'] =
+  async (context, engine) => {
+    const { raw, service, write, labels } = context;
+    await verifyDetachedSql(context, engine, (late) => service.transaction(() => {
+      queueMicrotask(late);
+      return { then: (resolve) => resolve('done') };
+    }), hasCode('TX_PENDING_WORK'));
+
+    const first = new Error('thenable rejects after completing its owned write');
+    let wrote = false;
+    await assert.rejects(service.transaction(() => {
+      const owner = raw.requireBusinessTransaction();
+      return {
+        then(resolve, reject) {
+          const work = async () => {
+            assert.equal(service.requireBusinessTransaction(owner), owner);
+            assert.equal((await write('awaited thenable write', raw)).changes, 1);
+            assert.deepEqual(await labels(), ['independent after denied SQL', 'awaited thenable write']);
+            wrote = true;
+            throw first;
+          };
+          work().then(resolve, reject);
+        },
+      };
+    }), hasCause(first));
+    assert.equal(wrote, true);
+    assert.deepEqual(await labels(), ['independent after denied SQL']);
+    await service.transaction(() => write('independent after owned thenable'));
+    assert.deepEqual(await labels(), ['independent after denied SQL', 'independent after owned thenable']);
+  };
+
+function verifyRejectedOwnerSql(context, engine, wrapOwner) {
+  const { service, write } = context;
+  const first = new Error('original callback failure after its owned write');
+  return verifyDetachedSql(context, engine, (late) => wrapOwner(service, async () => {
+    await write('provisional before original failure');
+    queueMicrotask(late);
+    throw first;
+  }), hasCause(first), 1);
+}
+
+cases['TX-10 rejected outer callback denies direct raw and service SQL and retains the original failure'] =
+  (context, engine) => verifyRejectedOwnerSql(context, engine, (service, callback) => service.transaction(callback));
+
+cases['TX-10 rejected nested callback denies direct raw and service SQL and retains the original failure'] =
+  (context, engine) => verifyRejectedOwnerSql(context, engine,
+    (service, callback) => service.transaction(async () => {
+      // The caller may catch the failure, but the shared unit must still roll back.
+      await service.transaction(callback).catch(() => {});
+    }));
+
 cases['TX-11 pending driver work blocks finalization and is rolled back'] = async ({ raw, service, labels }, engine) => {
   const entered = barrier();
   const resume = barrier();
@@ -369,7 +490,7 @@ cases['TX-11 pending driver work blocks finalization and is rolled back'] = asyn
 const requiredGate = process.env.npm_lifecycle_event === 'test:tenant-isolation' || process.env.GITHUB_ACTIONS === 'true';
 const engines = !requiredGate && process.env.A1_TEST_ENGINE ? [process.env.A1_TEST_ENGINE] : ['postgres', 'sqlite'];
 assert.ok(engines.every(engine => engine === 'postgres' || engine === 'sqlite'));
-assert.equal(Object.keys(cases).length, 16);
+assert.equal(Object.keys(cases).length, 23);
 for (const engine of engines) {
   for (const [name, probe] of Object.entries(cases)) {
     test(`A1 ${engine} ${name}`, { timeout: 10000 }, () => usingMarkers(engine, (context) => probe(context, engine)));

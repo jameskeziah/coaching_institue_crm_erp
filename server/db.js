@@ -694,8 +694,13 @@ function dispatchStatement(sql, execute) {
 
   const { owner } = frame;
   frame.pending += 1;
-  const work = owner.commands.then(() => {
-    // A queued command can outlive the callback that admitted it.
+  // Once the callback returns an awaitable, its settlement may still be
+  // propagating through promise reactions. Start the checkpoint at admission
+  // so it can overlap earlier commands and other admissions in a query batch.
+  const ready = owner.kind === 'business' && frame.callbackReturnedAwaitable
+    ? Promise.all([owner.commands, nextTurn()])
+    : owner.commands;
+  const work = ready.then(() => {
     assertActive(frame);
     return execute(owner.client, owner.kind === 'business');
   }).catch(error => {
@@ -761,7 +766,7 @@ async function get(sql, params = [], { serviceView = false } = {}) {
 }
 
 function createFrame(owner) {
-  return { owner, closed: false, child: null, pending: 0 };
+  return { owner, closed: false, child: null, pending: 0, callbackReturnedAwaitable: false };
 }
 
 function closeFrame(frame) {
@@ -776,9 +781,14 @@ function closeFrame(frame) {
 function runTransactionCallback(frame, callback) {
   return transactionContext.run(frame, () => {
     const result = callback();
+    if (typeof result?.then === 'function') {
+      frame.callbackReturnedAwaitable = true;
+      // A foreign thenable's .then must execute in the owning context too.
+      return Promise.resolve(result);
+    }
     // A synchronous callback can schedule a microtask before returning.
     // Close its scope before yielding to that work.
-    if (typeof result?.then !== 'function') closeFrame(frame);
+    closeFrame(frame);
     return result;
   });
 }
