@@ -3037,9 +3037,14 @@ Keep each transactional business operation on the owning PostgreSQL client and s
 
 **Source evidence**
 
-- [server/services/db.service.js](../../server/services/db.service.js) · backend · AsyncLocalStorage stores each transaction client; SQLite wrapper serializes operations with a queue.
-- [server/routes/legacy.routes.js](../../server/routes/legacy.routes.js) · backend · Several operations still use the raw db import rather than the transaction wrapper.
+- [server/db.js](../../server/db.js) · database · Owns PostgreSQL business clients and SQLite serialization. Guards raw and service execution, rollback, and resource cleanup.
+- [server/services/db.service.js](../../server/services/db.service.js) · backend · Shares the adapter transaction owner while retaining service-specific result formatting.
+- [server/routes/legacy.routes.js](../../server/routes/legacy.routes.js) · backend · Retains direct raw helpers. Calls outside explicit transaction callbacks are independent operations.
+- [server/tests/a1-transaction-postgres.test.js](../../server/tests/a1-transaction-postgres.test.js) · test · AC-1 candidate evidence from TX-15. Mounted academic assignments exercise two PostgreSQL tenant owners, independent rollback and commit, and foreign access denial.
+- [server/tests/a1-transaction-ownership.test.js](../../server/tests/a1-transaction-ownership.test.js) · test · AC-2 candidate evidence from mixed raw and service ownership, nested rollback, detached-entry and SQL guards, and connection cleanup on PostgreSQL and SQLite.
+- [server/tests/a1-transaction-compatibility.test.js](../../server/tests/a1-transaction-compatibility.test.js) · test · TX-18 checks result compatibility, mixed-adapter rollback and nested behavior. TX-19 and TX-20 check SQLite startup behavior.
 - [server/tests/imports.transaction.test.js](../../server/tests/imports.transaction.test.js) · test · Student, guardian and fee import transactions have rollback regressions.
+- [docs/governance/ADR-DEC-003-A1-transaction-architecture.md](../../docs/governance/ADR-DEC-003-A1-transaction-architecture.md) · docs · Records the bounded T06 candidate disposition and remaining acceptance gates.
 
 **Related pull requests**
 

@@ -12697,19 +12697,44 @@
       ],
       "sourceEvidence": [
         {
+          "path": "server/db.js",
+          "kind": "database",
+          "detail": "Owns PostgreSQL business clients and SQLite serialization. Guards raw and service execution, rollback, and resource cleanup."
+        },
+        {
           "path": "server/services/db.service.js",
           "kind": "backend",
-          "detail": "AsyncLocalStorage stores each transaction client; SQLite wrapper serializes operations with a queue."
+          "detail": "Shares the adapter transaction owner while retaining service-specific result formatting."
         },
         {
           "path": "server/routes/legacy.routes.js",
           "kind": "backend",
-          "detail": "Several operations still use the raw db import rather than the transaction wrapper."
+          "detail": "Retains direct raw helpers. Calls outside explicit transaction callbacks are independent operations."
+        },
+        {
+          "path": "server/tests/a1-transaction-postgres.test.js",
+          "kind": "test",
+          "detail": "AC-1 candidate evidence from TX-15. Mounted academic assignments exercise two PostgreSQL tenant owners, independent rollback and commit, and foreign access denial."
+        },
+        {
+          "path": "server/tests/a1-transaction-ownership.test.js",
+          "kind": "test",
+          "detail": "AC-2 candidate evidence from mixed raw and service ownership, nested rollback, detached-entry and SQL guards, and connection cleanup on PostgreSQL and SQLite."
+        },
+        {
+          "path": "server/tests/a1-transaction-compatibility.test.js",
+          "kind": "test",
+          "detail": "TX-18 checks result compatibility, mixed-adapter rollback and nested behavior. TX-19 and TX-20 check SQLite startup behavior."
         },
         {
           "path": "server/tests/imports.transaction.test.js",
           "kind": "test",
           "detail": "Student, guardian and fee import transactions have rollback regressions."
+        },
+        {
+          "path": "docs/governance/ADR-DEC-003-A1-transaction-architecture.md",
+          "kind": "docs",
+          "detail": "Records the bounded T06 candidate disposition and remaining acceptance gates."
         }
       ],
       "relatedPullRequests": [
@@ -12717,10 +12742,12 @@
         11
       ],
       "knownLimitations": [
-        "Raw database calls outside the shared service do not join business transaction context. Local import rollback checks do not prove concurrent PostgreSQL operations."
+        "Local synthetic evidence at e83f0bc5b925eacc87a7bee7e26c4886cfbbb130 supports AC-1 for mounted academic assignment overlap and AC-2 on the exercised raw, service and nested paths. Published revision-linked acceptance evidence is pending.",
+        "T06 permits provisional reservations during asynchronous settlement. Guarded entry and dispatch reject closed scopes, and unresolved work can force conservative rollback."
       ],
       "remainingImplementation": [
-        "Move relevant raw callers onto explicit transaction boundaries and test overlapping requests, rollback isolation and reference consistency."
+        "Verify the exact implementation PR head and integration evidence for AC-1 and AC-2 after authorized publication.",
+        "Review the high-risk caller evidence scope for AC-2. Verify the resulting main integration and registry snapshot after any authorized merge before recording criterion outcomes or changing feature status."
       ],
       "acceptanceCriteria": [
         {
@@ -14480,6 +14507,14 @@
       "date": "2026-11-27",
       "summary": "Recorded the initial feature assessment at the audited main revision.",
       "reference": "https://github.com/jameskeziah/coaching_institue_crm_erp/commit/0643bdad9eacdd24ae000460d59d2086c01e96ee"
+    },
+    {
+      "featureId": "TEN-005",
+      "from": "PARTIAL",
+      "to": "PARTIAL",
+      "date": "2026-11-30",
+      "summary": "Reconciled local A1 criterion evidence and the bounded T06 candidate disposition. Published CI and post-merge acceptance remain pending.",
+      "reference": "DEC-003 and local A1 implementation e83f0bc5b925eacc87a7bee7e26c4886cfbbb130"
     }
   ]
 }

@@ -54,6 +54,16 @@ jobs:
       - name: Install dependencies from lockfile
         run: npm ci
 
+      - name: Validate A1 PostgreSQL fixture safety
+        run: node --test server/tests/a1-transaction-fixture.test.js
+
+      - name: Resolve PostgreSQL CI service identity
+        env:
+          A1_PG_SERVICE_ID: ${{ job.services.postgres.id }}
+          A1_PG_SERVICE_NETWORK: ${{ job.services.postgres.network }}
+          A1_PG_SERVICE_PORT: ${{ job.services.postgres.ports[5432] }}
+        run: node server/tests/a1-transaction-fixture.js
+
       - name: Validate feature governance and generated reports
         run: |
           npm run product:check
@@ -66,6 +76,8 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Run the integration verification gate
+        env:
+          A1_PG_SERVICE_ID: ${{ job.services.postgres.id }}
         run: npm run verify
 
       - name: Record verified revision and stages
