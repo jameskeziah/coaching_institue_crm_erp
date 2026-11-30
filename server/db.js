@@ -1,6 +1,7 @@
 const path = require('path');
 const bcrypt = require('bcryptjs');
 const { AsyncLocalStorage } = require('node:async_hooks');
+const { setImmediate: nextTurn } = require('node:timers/promises');
 const { env } = require('./config/env');
 const { normalizeStatus, normalizeTemperature, safeJsonParse } = require('./services/admission.service');
 const { normalizeIndianPhone } = require('./utils/phone');
@@ -793,6 +794,11 @@ async function nestedTransaction(parent, callback) {
   const frame = createFrame(owner);
   parent.child = frame;
   try {
+    // Reserve the child now, but let a settled parent's continuation close its
+    // frame before running any child code. One microtask is insufficient when
+    // the parent's returned value adopts another promise or thenable.
+    await nextTurn();
+    assertActive(parent);
     return await runTransactionCallback(frame, callback);
   } catch (error) {
     recordFailure(owner, error);

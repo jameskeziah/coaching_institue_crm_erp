@@ -195,26 +195,14 @@ async function assertDetachedAfter(context, commit, engine) {
   });
   if (commit) await transaction;
   else await assert.rejects(transaction, hasCause(failure));
-  const driver = engine === 'postgres' ? raw.db.Client.prototype : raw.db;
-  const methods = engine === 'postgres' ? ['query'] : ['run', 'get', 'all'];
-  const original = new Map(methods.map(method => [method, driver[method]]));
-  let dispatched = 0;
-  for (const [method, execute] of original) {
-    driver[method] = function (...args) {
-      dispatched += 1;
-      return execute.apply(this, args);
-    };
-  }
-  try {
+  await observeDriverStatements(raw, engine, async statements => {
     later.open();
     for (const outcome of await detached) {
       assert.equal(outcome.status, 'rejected');
       assert.equal(code(outcome.reason), 'TX_SCOPE_CLOSED');
     }
-    assert.equal(dispatched, 0);
-  } finally {
-    for (const [method, execute] of original) driver[method] = execute;
-  }
+    assert.deepEqual(statements, []);
+  });
   await write('independent');
   assert.deepEqual(await labels(), commit ? ['owner', 'independent'] : ['independent']);
 }
@@ -231,6 +219,94 @@ cases['TX-09 detached calls after commit reject before dispatch'] = async (conte
   await assertDetachedAfter(context, true, engine);
 };
 cases['TX-10 detached calls after rollback reject before dispatch'] = (context, engine) => assertDetachedAfter(context, false, engine);
+
+async function observeDriverStatements(raw, engine, exercise) {
+  const driver = engine === 'postgres' ? raw.db.Client.prototype : raw.db;
+  const methods = engine === 'postgres' ? ['query'] : ['run', 'get', 'all'];
+  const original = new Map(methods.map(method => [method, driver[method]]));
+  const statements = [];
+  for (const [method, execute] of original) {
+    driver[method] = function (sql, ...args) {
+      statements.push(typeof sql === 'string' ? sql : sql.text);
+      return execute.call(this, sql, ...args);
+    };
+  }
+  try {
+    await exercise(statements);
+  } finally {
+    for (const [method, execute] of original) driver[method] = execute;
+  }
+}
+
+cases['TX-09 async callback settlement blocks a detached nested callback'] =
+  async ({ raw, service, write, labels }, engine) => {
+    const fulfilledOutside = Promise.resolve('done');
+    const callbackForms = [
+      (late) => async () => { queueMicrotask(late); return 'done'; },
+      (late) => async () => { await Promise.resolve(); queueMicrotask(late); return 'done'; },
+      (late) => () => { queueMicrotask(late); return fulfilledOutside; },
+      (late) => () => { queueMicrotask(late); return { then: resolve => resolve('done') }; },
+    ];
+    const begin = engine === 'postgres' ? 'BEGIN' : 'BEGIN TRANSACTION';
+    for (const callback of callbackForms) {
+      const detached = Promise.withResolvers();
+      let invoked = false;
+      await observeDriverStatements(raw, engine, async statements => {
+        const owner = service.transaction(callback(() => {
+          const request = service.transaction(() => { invoked = true; });
+          detached.resolve(Promise.allSettled([request]));
+        }));
+        await assert.rejects(owner, hasCode('TX_PENDING_WORK'));
+        const [outcome] = await detached.promise;
+        assert.equal(invoked, false, 'detached nested callback executed after parent completion');
+        assert.equal(outcome.status, 'rejected');
+        assert.equal(code(outcome.reason), 'TX_SCOPE_CLOSED');
+        assert.deepEqual(statements, [begin, 'ROLLBACK']);
+      });
+    }
+    await service.transaction(() => write('independent after scope closure'));
+    assert.deepEqual(await labels(), ['independent after scope closure']);
+  };
+
+cases['TX-10 rejected async callbacks preserve the first cause and block detached dispatch'] =
+  async ({ raw, service, write, labels }, engine) => {
+    const begin = engine === 'postgres' ? 'BEGIN' : 'BEGIN TRANSACTION';
+    for (const nestedOwner of [false, true]) {
+      const first = new Error('async callback failure');
+      const secondary = new Error('detached child must not become the rollback cause');
+      const detached = Promise.withResolvers();
+      let invoked = false;
+      const fail = async () => {
+        await write('provisional');
+        queueMicrotask(() => {
+          const child = service.transaction(() => { invoked = true; throw secondary; });
+          detached.resolve(Promise.allSettled([
+            child, raw.run(writeSql, ['late raw']), service.get(selectSql), raw.all(selectSql),
+          ]));
+        });
+        throw first;
+      };
+      await observeDriverStatements(raw, engine, async statements => {
+        const owner = service.transaction(nestedOwner ? async () => service.transaction(fail) : fail);
+        const [result] = await Promise.allSettled([owner]);
+        const outcomes = await detached.promise;
+        assert.equal(result.status, 'rejected');
+        assert.ok(hasCause(first)(result.reason), 'detached work displaced the original failure');
+        assert.equal(invoked, false);
+        for (const outcome of outcomes) {
+          assert.equal(outcome.status, 'rejected');
+          assert.equal(code(outcome.reason), 'TX_SCOPE_CLOSED');
+        }
+        assert.equal(statements.length, 3);
+        assert.equal(statements[0], begin);
+        assert.match(statements[1], /^INSERT INTO a1_tx_markers /);
+        assert.equal(statements[2], 'ROLLBACK');
+      });
+      assert.deepEqual(await labels(), []);
+    }
+    await service.transaction(() => write('independent after asynchronous failure'));
+    assert.deepEqual(await labels(), ['independent after asynchronous failure']);
+  };
 
 cases['TX-11 pending driver work blocks finalization and is rolled back'] = async ({ raw, service, labels }, engine) => {
   const entered = barrier();
@@ -293,7 +369,7 @@ cases['TX-11 pending driver work blocks finalization and is rolled back'] = asyn
 const requiredGate = process.env.npm_lifecycle_event === 'test:tenant-isolation' || process.env.GITHUB_ACTIONS === 'true';
 const engines = !requiredGate && process.env.A1_TEST_ENGINE ? [process.env.A1_TEST_ENGINE] : ['postgres', 'sqlite'];
 assert.ok(engines.every(engine => engine === 'postgres' || engine === 'sqlite'));
-assert.equal(Object.keys(cases).length, 14);
+assert.equal(Object.keys(cases).length, 16);
 for (const engine of engines) {
   for (const [name, probe] of Object.entries(cases)) {
     test(`A1 ${engine} ${name}`, { timeout: 10000 }, () => usingMarkers(engine, (context) => probe(context, engine)));
