@@ -77,7 +77,7 @@ Inventory totals include parents and leaves. Module and phase metrics use leaf r
 
 | Passed criteria | Failed criteria | Unverified criteria | Leaves with known limitations |
 | --- | --- | --- | --- |
-| 33 | 0 | 185 | 153 |
+| 34 | 0 | 184 | 153 |
 
 ## Development history by month
 
@@ -86,3 +86,4 @@ Counts use recorded updates after baseline registration. They measure registry a
 | Month | Updates | Newly complete | Reopened |
 | --- | --- | --- | --- |
 | 2026-11 | 1 | 0 | 0 |
+| 2026-12 | 1 | 0 | 0 |

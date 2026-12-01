@@ -3040,15 +3040,15 @@ Keep each transactional business operation on the owning PostgreSQL client and s
 - [server/db.js](../../server/db.js) · database · Owns PostgreSQL business clients and SQLite serialization. Guards raw and service execution, rollback, and resource cleanup.
 - [server/services/db.service.js](../../server/services/db.service.js) · backend · Shares the adapter transaction owner while retaining service-specific result formatting.
 - [server/routes/legacy.routes.js](../../server/routes/legacy.routes.js) · backend · Retains direct raw helpers. Calls outside explicit transaction callbacks are independent operations.
-- [server/tests/a1-transaction-postgres.test.js](../../server/tests/a1-transaction-postgres.test.js) · test · AC-1 candidate evidence from TX-15. Mounted academic assignments exercise two PostgreSQL tenant owners, independent rollback and commit, and foreign access denial.
-- [server/tests/a1-transaction-ownership.test.js](../../server/tests/a1-transaction-ownership.test.js) · test · AC-2 candidate evidence from mixed raw and service ownership, nested rollback, detached-entry and SQL guards, and connection cleanup on PostgreSQL and SQLite.
+- [server/tests/a1-transaction-postgres.test.js](../../server/tests/a1-transaction-postgres.test.js) · test · AC-1 evidence from TX-15 on merged main. Mounted academic assignment requests exercise overlapping PostgreSQL transactions, independent rollback and commit, and foreign read denial.
+- [server/tests/a1-transaction-ownership.test.js](../../server/tests/a1-transaction-ownership.test.js) · test · Scoped AC-2 adapter evidence on PostgreSQL and SQLite for mixed raw/service ownership, nested rollback, guarded detached entry and SQL dispatch, and cleanup.
 - [server/tests/a1-transaction-compatibility.test.js](../../server/tests/a1-transaction-compatibility.test.js) · test · TX-18 checks result compatibility, mixed-adapter rollback and nested behavior. TX-19 and TX-20 check SQLite startup behavior.
-- [server/tests/imports.transaction.test.js](../../server/tests/imports.transaction.test.js) · test · Student, guardian and fee import transactions have rollback regressions.
+- [server/tests/imports.transaction.test.js](../../server/tests/imports.transaction.test.js) · test · SQLite regressions for commit and reversal of roster, guardian and fee opening-balance imports. PostgreSQL workflow verification remains under A2b.
 - [docs/governance/ADR-DEC-003-A1-transaction-architecture.md](../../docs/governance/ADR-DEC-003-A1-transaction-architecture.md) · docs · Records the bounded T06 candidate disposition and remaining acceptance gates.
 
 **Related pull requests**
 
-[#4](https://github.com/jameskeziah/coaching_institue_crm_erp/pull/4); [#11](https://github.com/jameskeziah/coaching_institue_crm_erp/pull/11)
+[#4](https://github.com/jameskeziah/coaching_institue_crm_erp/pull/4); [#11](https://github.com/jameskeziah/coaching_institue_crm_erp/pull/11); [#15](https://github.com/jameskeziah/coaching_institue_crm_erp/pull/15)
 
 ### TEN-006 · Tenant ownership schema and backfills
 

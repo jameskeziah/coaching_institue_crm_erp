@@ -12714,12 +12714,12 @@
         {
           "path": "server/tests/a1-transaction-postgres.test.js",
           "kind": "test",
-          "detail": "AC-1 candidate evidence from TX-15. Mounted academic assignments exercise two PostgreSQL tenant owners, independent rollback and commit, and foreign access denial."
+          "detail": "AC-1 evidence from TX-15 on merged main. Mounted academic assignment requests exercise overlapping PostgreSQL transactions, independent rollback and commit, and foreign read denial."
         },
         {
           "path": "server/tests/a1-transaction-ownership.test.js",
           "kind": "test",
-          "detail": "AC-2 candidate evidence from mixed raw and service ownership, nested rollback, detached-entry and SQL guards, and connection cleanup on PostgreSQL and SQLite."
+          "detail": "Scoped AC-2 adapter evidence on PostgreSQL and SQLite for mixed raw/service ownership, nested rollback, guarded detached entry and SQL dispatch, and cleanup."
         },
         {
           "path": "server/tests/a1-transaction-compatibility.test.js",
@@ -12729,7 +12729,7 @@
         {
           "path": "server/tests/imports.transaction.test.js",
           "kind": "test",
-          "detail": "Student, guardian and fee import transactions have rollback regressions."
+          "detail": "SQLite regressions for commit and reversal of roster, guardian and fee opening-balance imports. PostgreSQL workflow verification remains under A2b."
         },
         {
           "path": "docs/governance/ADR-DEC-003-A1-transaction-architecture.md",
@@ -12739,21 +12739,22 @@
       ],
       "relatedPullRequests": [
         4,
-        11
+        11,
+        15
       ],
       "knownLimitations": [
-        "Local synthetic evidence at e83f0bc5b925eacc87a7bee7e26c4886cfbbb130 supports AC-1 for mounted academic assignment overlap and AC-2 on the exercised raw, service and nested paths. Published revision-linked acceptance evidence is pending.",
+        "Merged-main TX-15 verifies the mounted synthetic academic assignment boundary. Adapter tests support exercised raw, service and nested paths. AC-2 across high-risk business transactions remains unverified.",
         "T06 permits provisional reservations during asynchronous settlement. Guarded entry and dispatch reject closed scopes, and unresolved work can force conservative rollback."
       ],
       "remainingImplementation": [
-        "Verify the exact implementation PR head and integration evidence for AC-1 and AC-2 after authorized publication.",
-        "Review the high-risk caller evidence scope for AC-2. Verify the resulting main integration and registry snapshot after any authorized merge before recording criterion outcomes or changing feature status."
+        "Complete revision-linked caller ownership and workflow verification for high-risk operations, including nested service calls.",
+        "Track PostgreSQL import commit and reversal under A2b, account and provisioning transitions under A4a/A4b, financial posting and receipt handling under A6a/A6b/A7, outbox terminal transitions under A8b, and canonical enrolment under B4a/B4b. Review additional covered caller groups against their existing domain and staging tasks."
       ],
       "acceptanceCriteria": [
         {
           "id": "AC-1",
           "description": "Overlapping requests for separate institutions commit or roll back independently on PostgreSQL.",
-          "result": "UNVERIFIED"
+          "result": "PASSED"
         },
         {
           "id": "AC-2",
@@ -12761,11 +12762,19 @@
           "result": "UNVERIFIED"
         }
       ],
-      "verification": [],
+      "verification": [
+        {
+          "criterionId": "AC-1",
+          "kind": "acceptance-test",
+          "commit": "bb795ca30b23d350d413013a4cf3cef768a81486",
+          "date": "2026-11-30",
+          "reference": "TX-15 mounted two authenticated synthetic PostgreSQL tenants with overlapping assignment requests. One committed while the other rolled back. Persisted rows, primary placement and audit ownership agreed, and foreign reads were denied. https://github.com/jameskeziah/coaching_institue_crm_erp/actions/runs/46402449357/job/141792109911"
+        }
+      ],
       "priority": "P0",
       "targetReleasePhase": "A",
-      "lastVerifiedCommit": null,
-      "lastVerifiedDate": null
+      "lastVerifiedCommit": "bb795ca30b23d350d413013a4cf3cef768a81486",
+      "lastVerifiedDate": "2026-11-30"
     },
     {
       "id": "TEN-006",
@@ -14515,6 +14524,14 @@
       "date": "2026-11-30",
       "summary": "Reconciled local A1 criterion evidence and the bounded T06 candidate disposition. Published CI and post-merge acceptance remain pending.",
       "reference": "DEC-003 and local A1 implementation e83f0bc5b925eacc87a7bee7e26c4886cfbbb130"
+    },
+    {
+      "featureId": "TEN-005",
+      "from": "PARTIAL",
+      "to": "PARTIAL",
+      "date": "2026-12-01",
+      "summary": "Record merged-main TX-15 evidence for AC-1. Keep AC-2 open for full high-risk caller verification.",
+      "reference": "https://github.com/jameskeziah/coaching_institue_crm_erp/actions/runs/46402449357/job/141792109911"
     }
   ]
 }

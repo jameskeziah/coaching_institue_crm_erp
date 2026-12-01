@@ -4,6 +4,7 @@ Generated from [feature-registry.json](feature-registry.json). Application basel
 
 | Date | Feature | Previous | Recorded | Change | Reference |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-01 | TEN-005 | PARTIAL | PARTIAL | Record merged-main TX-15 evidence for AC-1. Keep AC-2 open for full high-risk caller verification. | https://github.com/jameskeziah/coaching_institue_crm_erp/actions/runs/46402449357/job/141792109911 |
 | 2026-11-30 | TEN-005 | PARTIAL | PARTIAL | Reconciled local A1 criterion evidence and the bounded T06 candidate disposition. Published CI and post-merge acceptance remain pending. | DEC-003 and local A1 implementation e83f0bc5b925eacc87a7bee7e26c4886cfbbb130 |
 | 2026-11-27 | WFL-001 | — | PARTIAL | Recorded the initial feature assessment at the audited main revision. | https://github.com/jameskeziah/coaching_institue_crm_erp/commit/0643bdad9eacdd24ae000460d59d2086c01e96ee |
 | 2026-11-27 | TEN-007 | — | PARTIAL | Recorded the initial feature assessment at the audited main revision. | https://github.com/jameskeziah/coaching_institue_crm_erp/commit/0643bdad9eacdd24ae000460d59d2086c01e96ee |
