@@ -5,21 +5,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const express = require('express');
-const { Client } = require('pg');
-const { dropOwnedFixtureDatabase } = require('./postgres-fixture');
+const { createPostgresFixture } = require('./postgres-fixture');
 
-if (!process.env.POSTGRES_TEST_ADMIN_URL) {
-  throw new Error('POSTGRES_TEST_ADMIN_URL is required; real PostgreSQL payment isolation tests must not be skipped.');
-}
-const administratorUrl = new URL(process.env.POSTGRES_TEST_ADMIN_URL);
-if (!['postgres:', 'postgresql:'].includes(administratorUrl.protocol)
-  || !['127.0.0.1', 'localhost', '[::1]'].includes(administratorUrl.hostname)
-  || administratorUrl.pathname !== '/postgres') {
-  throw new Error('Payment webhook tests require postgres on a disposable loopback PostgreSQL cluster.');
-}
-const databasePrefix = 'institute_payment_test_';
 const secrets = { alpha: 'alpha-disposable-webhook-secret', beta: 'beta-disposable-webhook-secret', global: 'global-disposable-webhook-secret' };
-let directory, administrator, databaseName, db, server, baseUrl, fixture, originalPdf, pdfService;
+let directory, postgresFixture, db, server, baseUrl, fixture, originalPdf, pdfService;
 
 function providerPayload(event, name, tenantId) {
   return { event, payload: { payment: { entity: {
@@ -46,20 +35,13 @@ async function snapshot() {
 }
 
 test.before(async () => {
+  postgresFixture = await createPostgresFixture('payment');
   directory = fs.mkdtempSync(path.join(os.tmpdir(), 'institute-payment-security-'));
-  administrator = new Client({ connectionString: administratorUrl.toString(), connectionTimeoutMillis: 10000 });
-  await administrator.connect();
-  const generatedName = `${databasePrefix}${crypto.randomBytes(8).toString('hex')}`;
-  await administrator.query(`CREATE DATABASE "${generatedName}"`);
-  databaseName = generatedName;
-  const administratorTarget = new URL(administratorUrl);
-  administratorTarget.pathname = `/${databaseName}`;
-  const databaseUrl = administratorTarget.toString();
 
   // Never read a user's operational database or provider settings from .env.
   require('dotenv').config = () => ({ parsed: {} });
   Object.assign(process.env, {
-    NODE_ENV: 'test', PORT: '4000', DATABASE_URL: databaseUrl, DATABASE_SSL: 'false',
+    NODE_ENV: 'test', PORT: '4000', DATABASE_URL: postgresFixture.url, DATABASE_SSL: 'false',
     JWT_SECRET: 'payment-security-test-secret-at-least-thirty-two-characters',
     APP_URL: 'https://app.example.test', API_URL: 'https://api.example.test/api', CORS_ORIGINS: 'https://app.example.test',
     ADMIN_USERNAME: '', ADMIN_PASSWORD: '', EMAIL_OUTBOX_WORKER_ENABLED: 'false',
@@ -97,21 +79,23 @@ test.before(async () => {
 });
 
 test.after(async () => {
-  if (server) await new Promise((resolve) => server.close(resolve));
-  if (db) await db.close();
-  if (pdfService) pdfService.generateReceiptPdf = originalPdf;
-  if (administrator) {
+  try {
     try {
-      if (databaseName) {
-        assert.match(databaseName, /^institute_payment_test_[a-f0-9]{16}$/);
-        await dropOwnedFixtureDatabase(administrator, databaseName);
+      if (server) await new Promise((resolve) => server.close(resolve));
+    } finally {
+      if (db) await db.close();
+    }
+  } finally {
+    if (pdfService) pdfService.generateReceiptPdf = originalPdf;
+    try {
+      await postgresFixture?.cleanup();
+    } finally {
+      if (directory) {
+        assert.equal(path.dirname(directory), path.resolve(os.tmpdir()));
+        assert.ok(path.basename(directory).startsWith('institute-payment-security-'));
+        fs.rmSync(directory, { recursive: true, force: true });
       }
-    } finally { await administrator.end(); }
-  }
-  if (directory) {
-    assert.equal(path.dirname(directory), path.resolve(os.tmpdir()));
-    assert.ok(path.basename(directory).startsWith('institute-payment-security-'));
-    fs.rmSync(directory, { recursive: true, force: true });
+    }
   }
 });
 

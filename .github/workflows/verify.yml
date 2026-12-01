@@ -54,8 +54,8 @@ jobs:
       - name: Install dependencies from lockfile
         run: npm ci
 
-      - name: Validate A1 PostgreSQL fixture safety
-        run: node --test server/tests/a1-transaction-fixture.test.js
+      - name: Validate verification harness safety
+        run: npm run test:verification-harness
 
       - name: Resolve PostgreSQL CI service identity
         env:
@@ -67,7 +67,6 @@ jobs:
       - name: Validate feature governance and generated reports
         run: |
           npm run product:check
-          npm run product:test
           if [[ "$GITHUB_EVENT_NAME" == 'pull_request' ]]; then
             npm run product:coverage
           fi
@@ -78,33 +77,43 @@ jobs:
       - name: Run the integration verification gate
         env:
           A1_PG_SERVICE_ID: ${{ job.services.postgres.id }}
+          VERIFICATION_EXPECTED_REVISION: ${{ github.sha }}
         run: npm run verify
 
       - name: Record verified revision and stages
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           node --input-type=module <<'NODE'
           import fs from 'node:fs';
-          import { createHash } from 'node:crypto';
+          import { readVerificationSource } from './scripts/verification-attempt.mjs';
+          import { loadVerificationCaseManifest } from './scripts/verification-cases.mjs';
+          import { readCurrentVerificationProof, VERIFICATION_LOCK_FILE } from './scripts/verification-proof.mjs';
           const directory = 'storage/readiness';
-          const proof = JSON.parse(fs.readFileSync(directory + '/latest-verification-proof.json', 'utf8'));
-          const requiredStages = [
-            'build', 'check:env', 'check:legacy', 'check:tenant', 'check:security',
-            'test:data-safety', 'test:postgres:migrations', 'test:tenant-isolation', 'test:mail', 'test:authz', 'test:imports', 'test:smoke', 'test:ui',
-          ];
-          if (proof.status !== 'PASSED' || !Array.isArray(proof.stages)
-              || !requiredStages.every((stage) => proof.stages.includes(stage))) {
-            throw new Error('Verification proof must pass all 13 required stages');
-          }
+          const revision = process.env.GITHUB_SHA;
+          if (!/^[a-f0-9]{40}$/.test(revision)) throw new Error('A GitHub-tested revision is required');
+          const source = readVerificationSource(process.cwd(), revision);
+          const manifest = loadVerificationCaseManifest(process.cwd());
+          if (manifest.sha256 !== source.caseManifestSha256) throw new Error('The required case manifest differs from the tested revision');
+          const assessment = readCurrentVerificationProof({
+            readFile: file => fs.readFileSync(directory + '/' + file),
+            lockExists: () => fs.existsSync(directory + '/' + VERIFICATION_LOCK_FILE),
+          }, {
+            expectedRevision: revision,
+            expectedTree: source.testedTree,
+            expectedRegistrySha256: source.featureRegistrySha256,
+            expectedCaseManifestSha256: source.caseManifestSha256,
+            expectedCases: manifest.expectedCases,
+          });
+          if (!assessment.passed) throw new Error(assessment.detail);
           const evidence = {
-            ...proof,
-            testedCommit: process.env.GITHUB_SHA,
+            ...assessment.proof,
             pullRequestHead: process.env.PR_HEAD_SHA,
+            pullRequestBase: process.env.PR_BASE_SHA || null,
             runUrl: process.env.GITHUB_SERVER_URL + '/' + process.env.GITHUB_REPOSITORY + '/actions/runs/' + process.env.GITHUB_RUN_ID,
             runAttempt: process.env.GITHUB_RUN_ATTEMPT,
             runnerOs: process.env.RUNNER_OS,
-            featureRegistrySha256: createHash('sha256').update(fs.readFileSync('docs/product/feature-registry.json')).digest('hex'),
           };
           fs.writeFileSync(directory + '/ci-verification-evidence.json', JSON.stringify(evidence, null, 2) + '\n');
           fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, [
@@ -112,7 +121,9 @@ jobs:
             'Tested commit: ' + evidence.testedCommit,
             'PR head: ' + evidence.pullRequestHead,
             '',
-            ...proof.stages.map((stage) => '- ' + stage + ': passed'),
+            ...evidence.stages.map((stage) => '- ' + stage + ': passed'),
+            '',
+            ...evidence.suites.map(({ stage, counts }) => '- ' + stage + ': ' + counts.passed + '/' + counts.expected + ' named cases passed'),
             '',
           ].join('\n'));
           NODE

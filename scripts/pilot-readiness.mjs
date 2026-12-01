@@ -1,10 +1,13 @@
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import { loadVerificationCaseManifest, VERIFICATION_CASE_MANIFEST_PATH } from './verification-cases.mjs';
+import { readCurrentVerificationProof, verificationDocumentSha256, VERIFICATION_LOCK_FILE } from './verification-proof.mjs';
 
 const workspaceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const requireFromServer = createRequire(new URL('../server/package.json', import.meta.url));
@@ -38,12 +41,47 @@ function readJson(filePath) {
   return fs.existsSync(filePath) ? JSON.parse(fs.readFileSync(filePath, 'utf8')) : null;
 }
 
+function readPilotVerification(directory, maxAgeHours) {
+  const expectedRevision = process.env.VERIFICATION_EXPECTED_REVISION?.trim().toLowerCase();
+  if (!/^[a-f0-9]{40}$/.test(expectedRevision || '')) {
+    return { passed: false, detail: 'Set VERIFICATION_EXPECTED_REVISION to the full intended main commit.' };
+  }
+
+  const git = (...args) => execFileSync('git', ['--no-optional-locks', ...args], {
+    cwd: workspaceRoot, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024,
+  });
+  try {
+    const expectedTree = git('rev-parse', '--verify', `${expectedRevision}^{tree}`).toString('utf8').trim();
+    const expectedRegistrySha256 = verificationDocumentSha256(git('show', `${expectedRevision}:docs/product/feature-registry.json`));
+    const expectedCaseManifestSha256 = verificationDocumentSha256(git('show', `${expectedRevision}:${VERIFICATION_CASE_MANIFEST_PATH}`));
+    const { expectedCases, sha256: workingManifestSha } = loadVerificationCaseManifest(workspaceRoot);
+    if (workingManifestSha !== expectedCaseManifestSha256) {
+      return { passed: false, detail: 'The local verification case manifest differs from the intended revision.' };
+    }
+
+    return readCurrentVerificationProof({
+      readFile(name) {
+        try { return fs.readFileSync(path.join(directory, name)); }
+        catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+      },
+      lockExists() {
+        try { fs.lstatSync(path.join(directory, VERIFICATION_LOCK_FILE)); return true; }
+        catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+      },
+    }, { expectedRevision, expectedTree, expectedRegistrySha256, expectedCaseManifestSha256, expectedCases, maxAgeHours });
+  } catch {
+    return { passed: false, detail: 'Could not resolve the intended verification revision and case contract from the checkout.' };
+  }
+}
+
 const databaseUrl = process.env.DATABASE_URL;
 if (!/^postgres(?:ql)?:\/\//i.test(databaseUrl || '')) throw new Error('Pilot readiness requires the configured Postgres production path.');
 const requestedTenantId = option('tenant-id');
 const maxBackupAgeHours = Number(option('max-backup-age-hours') || 24);
 const maxRestoreAgeHours = Number(option('max-restore-age-hours') || 168);
-const maxVerificationAgeHours = Number(option('max-verification-age-hours') || 24);
+const verificationAgeOption = option('max-verification-age-hours');
+const maxVerificationAgeHours = verificationAgeOption === null
+  ? (process.env.MAX_VERIFICATION_AGE_HOURS ?? 24) : (verificationAgeOption ?? '');
 const checks = [];
 const add = (key, passed, detail) => checks.push({ key, passed: Boolean(passed), detail });
 
@@ -96,11 +134,8 @@ const restoreFresh = Boolean(restoreProof?.verifiedAt) && ageHours(restoreProof.
 const restoreMatches = Boolean(restoreProof?.sha256 && manifest?.sha256 && restoreProof.sha256 === manifest.sha256);
 add('tested_restore', restoreFresh && restoreMatches, restoreProof ? `Restore proof is ${ageHours(restoreProof.verifiedAt).toFixed(1)} hours old and ${restoreMatches ? 'matches' : 'does not match'} the latest backup.` : 'No restore proof exists.');
 
-const verificationProof = readJson(path.join(readinessDirectory, 'latest-verification-proof.json'));
-const verificationFresh = Boolean(verificationProof?.verifiedAt) && ageHours(verificationProof.verifiedAt) <= maxVerificationAgeHours;
-const requiredStages = ['build', 'check:env', 'check:legacy', 'check:tenant', 'check:security', 'test:data-safety', 'test:postgres:migrations', 'test:tenant-isolation', 'test:mail', 'test:authz', 'test:imports', 'test:smoke', 'test:ui'];
-const verificationComplete = verificationProof?.status === 'PASSED' && requiredStages.every((stage) => verificationProof.stages?.includes(stage));
-add('recent_full_verification', verificationFresh && verificationComplete, verificationProof ? `Full verification proof is ${ageHours(verificationProof.verifiedAt).toFixed(1)} hours old.` : 'No full verification proof exists.');
+const verification = readPilotVerification(readinessDirectory, maxVerificationAgeHours);
+add('recent_full_verification', verification.passed, verification.detail);
 
 const ready = checks.every((check) => check.passed);
 const report = { formatVersion: 1, generatedAt: new Date().toISOString(), tenant: tenant ? { id: tenant.id, name: tenant.name, status: tenant.status } : null, ready, checks };

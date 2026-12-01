@@ -5,23 +5,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const express = require('express');
-const { Client } = require('pg');
-const { dropOwnedFixtureDatabase } = require('./postgres-fixture');
+const { createPostgresFixture } = require('./postgres-fixture');
 const { generateReceiptPdf } = require('../services/receiptPdf.service');
 
-if (!process.env.POSTGRES_TEST_ADMIN_URL) {
-  throw new Error('POSTGRES_TEST_ADMIN_URL is required; receipt isolation must be verified with PostgreSQL.');
-}
-const administratorTarget = new URL(process.env.POSTGRES_TEST_ADMIN_URL);
-if (!['postgres:', 'postgresql:'].includes(administratorTarget.protocol)
-  || !['127.0.0.1', 'localhost', '[::1]'].includes(administratorTarget.hostname)
-  || administratorTarget.pathname !== '/postgres') {
-  throw new Error('Receipt tests require postgres on a disposable loopback PostgreSQL cluster.');
-}
-const databaseName = `institute_receipt_test_${crypto.randomBytes(8).toString('hex')}`;
-const administrator = new Client({ connectionString: administratorTarget.toString(), connectionTimeoutMillis: 10000 });
 const originalDirectory = process.cwd();
-let directory, databaseCreated = false, connected = false, db, server, baseUrl;
+let directory, postgresFixture, db, server, baseUrl;
 const owners = [];
 const receipt = {
   receiptNumber: 'RCPT-00001', studentName: 'Synthetic learner', courseName: 'Synthetic course',
@@ -47,18 +35,13 @@ async function receiptRow(owner, filePath, label = crypto.randomUUID()) {
 }
 
 test.before(async () => {
+  postgresFixture = await createPostgresFixture('receipt');
   directory = fs.mkdtempSync(path.join(os.tmpdir(), 'institute-receipt-security-'));
   process.chdir(directory);
-  await administrator.connect();
-  connected = true;
-  await administrator.query(`CREATE DATABASE "${databaseName}"`);
-  databaseCreated = true;
-  const target = new URL(administratorTarget);
-  target.pathname = `/${databaseName}`;
   // Prevent an operational .env from participating in this disposable fixture.
   require('dotenv').config = () => ({ parsed: {} });
   Object.assign(process.env, {
-    NODE_ENV: 'test', PORT: '4000', DATABASE_URL: target.toString(), DATABASE_SSL: 'false',
+    NODE_ENV: 'test', PORT: '4000', DATABASE_URL: postgresFixture.url, DATABASE_SSL: 'false',
     JWT_SECRET: 'receipt-fixture-secret-at-least-thirty-two-characters',
     APP_URL: 'http://localhost:5173', API_URL: 'http://localhost:4000/api', CORS_ORIGINS: 'http://localhost:5173',
     ADMIN_USERNAME: '', ADMIN_PASSWORD: '', EMAIL_OUTBOX_WORKER_ENABLED: 'false', ALLOW_REGISTRATION: 'false',
@@ -106,18 +89,14 @@ test.before(async () => {
 
 test.after(async () => {
   try {
-    if (server) await new Promise((resolve) => server.close(resolve));
-    if (db) await db.close();
+    try {
+      if (server) await new Promise((resolve) => server.close(resolve));
+    } finally {
+      if (db) await db.close();
+    }
   } finally {
     try {
-      if (connected) {
-        try {
-          if (databaseCreated) {
-            assert.match(databaseName, /^institute_receipt_test_[a-f0-9]{16}$/);
-            await dropOwnedFixtureDatabase(administrator, databaseName);
-          }
-        } finally { await administrator.end(); }
-      }
+      await postgresFixture?.cleanup();
     } finally {
       process.chdir(originalDirectory);
       if (directory) {

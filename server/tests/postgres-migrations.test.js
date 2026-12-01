@@ -1,25 +1,17 @@
 const assert = require('node:assert/strict');
-const crypto = require('node:crypto');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { Client } = require('pg');
 
-const databasePrefix = 'institute_migration_test_';
+const { setTimeout: delay } = require('node:timers/promises');
+const { requireFixtureUrl, withPostgresFixture } = require('./postgres-fixture');
+
 const quote = (value) => `"${String(value).replace(/"/g, '""')}"`;
 const childMode = process.argv.includes('--migration-child');
 
-function testDatabaseUrl(value) {
-  const url = new URL(value);
-  if (!['postgres:', 'postgresql:'].includes(url.protocol)
-    || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
-    || !new RegExp(`^/${databasePrefix}[a-f0-9]{16}$`).test(url.pathname)) {
-    throw new Error('Migration child requires a generated disposable loopback database.');
-  }
-  return url;
-}
-
 async function runMigrationChild() {
-  const url = testDatabaseUrl(process.env.MIGRATION_TEST_DATABASE_URL);
+  assert.ok(process.connected, 'Migration workers must be started by the PostgreSQL fixture suite.');
+  const url = requireFixtureUrl(process.env.MIGRATION_TEST_DATABASE_URL, 'migration');
   // The test target is explicit. Never read an operational checkout's .env.
   require('dotenv').config = () => ({ parsed: {} });
   Object.assign(process.env, {
@@ -90,23 +82,11 @@ if (childMode) {
   });
 } else {
   const test = require('node:test');
-  if (!process.env.POSTGRES_TEST_ADMIN_URL) {
-    throw new Error('POSTGRES_TEST_ADMIN_URL is required; PostgreSQL migration verification must not be skipped.');
-  }
-  const administratorUrl = new URL(process.env.POSTGRES_TEST_ADMIN_URL);
-  if (!['postgres:', 'postgresql:'].includes(administratorUrl.protocol)
-    || !['127.0.0.1', 'localhost', '[::1]'].includes(administratorUrl.hostname)
-    || administratorUrl.pathname !== '/postgres') {
-    throw new Error('POSTGRES_TEST_ADMIN_URL must point to postgres on an isolated loopback PostgreSQL cluster.');
-  }
-
-  const administrator = new Client({ connectionString: administratorUrl.toString(), connectionTimeoutMillis: 10000 });
-  const ownedDatabases = new Set();
-  const activeChildren = new Set();
+  const activeChildren = new Map();
   const workspaceRoot = path.resolve(__dirname, '..', '..');
 
   function startMigration(url, options = {}) {
-    testDatabaseUrl(url);
+    requireFixtureUrl(url, 'migration');
     let output = '', errors = '', resolveReady;
     const ready = new Promise((resolve) => { resolveReady = resolve; });
     const child = spawn(process.execPath, [__filename, '--migration-child'], {
@@ -115,9 +95,8 @@ if (childMode) {
         ...process.env, MIGRATION_TEST_DATABASE_URL: url,
         MIGRATION_TEST_FAIL_AFTER: String(options.failAfter || 0),
         MIGRATION_TEST_HOLD_LOCK_MS: String(options.holdLockMs || 0),
-      }, stdio: ['ignore', 'pipe', 'pipe'],
+      }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     });
-    activeChildren.add(child);
     child.stdout.on('data', (chunk) => {
       output += chunk.toString();
       if (output.includes('MIGRATION_TEST_LOCK_ACQUIRED')) resolveReady(true);
@@ -128,12 +107,13 @@ if (childMode) {
         activeChildren.delete(child); resolveReady(false);
         resolve({ code: -1, output, errors: error.message });
       });
-      child.once('exit', (code, signal) => {
+      child.once('close', (code, signal) => {
         activeChildren.delete(child); resolveReady(false);
         resolve({ code, signal, output, errors });
       });
     });
-    return { child, ready, result };
+    activeChildren.set(child, { url, result });
+    return { ready, result };
   }
 
   async function migrate(url, options = {}) {
@@ -144,24 +124,37 @@ if (childMode) {
   }
 
   async function withClient(url, callback) {
-    testDatabaseUrl(url);
+    requireFixtureUrl(url, 'migration');
     const client = new Client({ connectionString: url, connectionTimeoutMillis: 10000 });
-    await client.connect();
-    try { return await callback(client); }
-    finally { await client.end(); }
+    try {
+      await client.connect();
+      return await callback(client);
+    } finally { await client.end(); }
+  }
+
+  async function stopMigrationChildren(url) {
+    const running = [...activeChildren].filter(([, active]) => active.url === url);
+    if (!running.length) return;
+    for (const [child] of running) child.kill();
+    const timer = new AbortController();
+    try {
+      await Promise.race([
+        Promise.all(running.map(([, active]) => active.result)),
+        delay(5000, null, { signal: timer.signal }).then(() => {
+          throw new Error('Fixture migration workers did not stop.');
+        }),
+      ]);
+    } finally { timer.abort(); }
   }
 
   async function withDatabase(callback) {
-    const name = `${databasePrefix}${crypto.randomBytes(8).toString('hex')}`;
-    await administrator.query(`CREATE DATABASE ${quote(name)}`);
-    ownedDatabases.add(name);
-    const target = new URL(administratorUrl);
-    target.pathname = `/${name}`;
-    try { return await callback(target.toString(), name); }
-    finally {
-      await administrator.query(`DROP DATABASE ${quote(name)} WITH (FORCE)`);
-      ownedDatabases.delete(name);
-    }
+    return withPostgresFixture('migration', async ({ name, url }) => {
+      try {
+        return await callback(url, name);
+      } finally {
+        await stopMigrationChildren(url);
+      }
+    });
   }
 
   async function snapshot(url, includeRows = false) {
@@ -230,16 +223,6 @@ if (childMode) {
     });
   }
 
-  test.before(async () => { await administrator.connect(); });
-  test.after(async () => {
-    for (const child of activeChildren) child.kill();
-    for (const name of ownedDatabases) {
-      assert.match(name, new RegExp(`^${databasePrefix}[a-f0-9]{16}$`));
-      await administrator.query(`DROP DATABASE ${quote(name)} WITH (FORCE)`);
-    }
-    await administrator.end();
-  });
-
   test('fresh PostgreSQL initialization and repeated startup retain table, row-count, index and constraint snapshots', { timeout: 120000 }, async () => {
     await withDatabase(async (url) => {
       await migrate(url);
@@ -287,14 +270,16 @@ if (childMode) {
       const first = startMigration(url, { holdLockMs: 2500 });
       assert.equal(await first.ready, true, 'first startup must acquire the migration lock');
       const second = startMigration(url);
-      let observedWaiting = false;
-      const deadline = Date.now() + 2000;
-      while (Date.now() < deadline) {
-        const waiting = await administrator.query(`SELECT COUNT(*) AS count FROM pg_stat_activity
-          WHERE datname = $1 AND wait_event_type = 'Lock' AND LOWER(wait_event) = 'advisory'`, [name]);
-        if (Number(waiting.rows[0].count) > 0) { observedWaiting = true; break; }
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      }
+      const observedWaiting = await withClient(url, async (client) => {
+        const deadline = Date.now() + 2000;
+        while (Date.now() < deadline) {
+          const waiting = await client.query(`SELECT COUNT(*) AS count FROM pg_stat_activity
+            WHERE datname = $1 AND wait_event_type = 'Lock' AND LOWER(wait_event) = 'advisory'`, [name]);
+          if (Number(waiting.rows[0].count) > 0) return true;
+          await delay(25);
+        }
+        return false;
+      });
       const outcomes = await Promise.all([first.result, second.result]);
       assert.equal(observedWaiting, true, 'second startup must wait rather than race schema creation');
       for (const outcome of outcomes) assert.equal(outcome.code, 0, outcome.errors);

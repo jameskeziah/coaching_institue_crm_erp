@@ -1,0 +1,293 @@
+{
+  "formatVersion": 1,
+  "baselineCommit": "3d1f65901f95641e1498d3f92d717c2bf72075f7",
+  "baselineTree": "e4c19f17aefceb152d2f3370d77f73fb7ec14d4e",
+  "suites": [
+    {
+      "stage": "test:postgres:fixture-safety",
+      "file": "server/tests/a1-transaction-fixture.test.js",
+      "engine": "mocked-PostgreSQL-and-Docker",
+      "runner": "node:test",
+      "cases": [
+        "A1 fixture guard accepts a healthy CI service by named network and IPv4 loopback binding",
+        "A1 fixture guard accepts the exact network ID and one IPv4 binding with an optional IPv6 wildcard",
+        "A1 fixture guard rejects unhealthy, mismatched or ambiguous Docker service metadata",
+        "A1 fixture guard parses the PostgreSQL system identifier as exact decimal text",
+        "A1 fixture guard rejects missing, malformed or ambiguous system identifier output",
+        "A1 fixture guard creates and drops only one owned CI database after exact live identity checks",
+        "A1 fixture guard rejects invalid CI declarations before constructing any connection",
+        "A1 fixture guard rejects a different CI server address even on the same private subnet",
+        "A1 fixture guard rejects a mismatched live PostgreSQL system identifier before create or drop",
+        "A1 fixture guard rejects independently mismatched live database, role, port, version and isolation",
+        "A1 fixture guard retains verified local loopback and data-directory identity without a CI query",
+        "A1 fixture guard rejects a foreign local realpath or nonloopback server address",
+        "A1 fixture guard rejects mixed local and CI authority before constructing any connection"
+      ]
+    },
+    {
+      "stage": "product:test",
+      "file": "scripts/product-governance.test.mjs",
+      "engine": "none",
+      "runner": "node:test",
+      "cases": [
+        "schema rejects invalid statuses and required fields",
+        "semantic checks reject duplicate IDs, dangling dependencies and cycles",
+        "completion requires tracked evidence and proof tied to an exact criterion and revision",
+        "production readiness requires staging evidence and satisfied dependencies",
+        "PR must match status transitions and preserve permanent IDs and prior history",
+        "unmapped changes require a documented no-impact explanation",
+        "reports and filterable workbook are deterministic and contain the registry evidence"
+      ]
+    },
+    {
+      "stage": "test:postgres:migrations",
+      "file": "server/tests/postgres-migrations.test.js",
+      "engine": "postgres",
+      "runner": "node:test",
+      "cases": [
+        "fresh PostgreSQL initialization and repeated startup retain table, row-count, index and constraint snapshots",
+        "two simultaneous PostgreSQL startup processes wait on the migration advisory lock and both complete",
+        "legacy PostgreSQL upgrade preserves two tenants, student IDs, custom records and sequence allocation",
+        "late seed failure rolls back all existing-database DDL and backfills, then a clean retry succeeds",
+        "injected fresh-database migration failure leaves no partial tables and releases its lock for retry"
+      ]
+    },
+    {
+      "stage": "test:tenant-isolation",
+      "file": "server/tests/a1-transaction-compatibility.test.js",
+      "engine": "postgres",
+      "runner": "node:test",
+      "cases": [
+        "TX-18 postgres retains typed bindings, IDs, counts, alias shapes, explicit RETURNING, empty results and errors",
+        "TX-18 PostgreSQL characterizes raw participation in an outer service rollback",
+        "TX-18 postgres characterizes nested success and a caught nested failure"
+      ]
+    },
+    {
+      "stage": "test:tenant-isolation",
+      "file": "server/tests/a1-transaction-ownership.test.js",
+      "engine": "postgres",
+      "runner": "node:test",
+      "cases": [
+        "A1 postgres TX-01 mixed adapters commit exactly once",
+        "A1 postgres TX-02 late throw rolls back both interfaces",
+        "A1 postgres TX-03 both interfaces see current owner writes",
+        "A1 postgres TX-04 sequential and re-entrant nesting remains provisional",
+        "A1 postgres TX-05 caught nested JavaScript failure retains first cause",
+        "A1 postgres TX-05 uncaught nested JavaScript failure rolls back outer",
+        "A1 postgres TX-06 caught direct and nested SQL failures taint ownership",
+        "A1 postgres TX-06 uncaught direct and nested SQL failures preserve native code",
+        "A1 postgres TX-07 overlapping siblings reject before second callback",
+        "A1 postgres TX-08 awaited ordinary batches preserve dispatch and result order",
+        "A1 postgres TX-08 missing ownership and direct transaction control fail closed",
+        "A1 postgres TX-09 detached calls after commit reject before dispatch",
+        "A1 postgres TX-10 detached calls after rollback reject before dispatch",
+        "A1 postgres TX-09 async callback settlement blocks a detached nested callback",
+        "A1 postgres TX-10 rejected async callbacks preserve the first cause and block detached dispatch",
+        "A1 postgres TX-09 immediate async completion denies direct raw and service SQL",
+        "A1 postgres TX-09 async completion after an awaited write denies direct raw and service SQL",
+        "A1 postgres TX-09 native async adoption of a fulfilled Promise denies direct raw and service SQL",
+        "A1 postgres TX-09 ordinary return of a fulfilled Promise denies direct raw and service SQL",
+        "A1 postgres TX-09 synchronously resolving thenable denies detached SQL and retains ownership of awaited SQL",
+        "A1 postgres TX-10 rejected outer callback denies direct raw and service SQL and retains the original failure",
+        "A1 postgres TX-10 rejected nested callback denies direct raw and service SQL and retains the original failure",
+        "A1 postgres TX-11 pending driver work blocks finalization and is rolled back"
+      ]
+    },
+    {
+      "stage": "test:tenant-isolation",
+      "file": "server/tests/a1-transaction-compatibility.test.js",
+      "engine": "sqlite",
+      "runner": "node:test",
+      "cases": [
+        "TX-18 sqlite retains typed bindings, IDs, counts, alias shapes, explicit RETURNING, empty results and errors",
+        "TX-18 SQLite characterizes unrelated raw access while a service rollback is pending",
+        "TX-18 sqlite characterizes nested success and a caught nested failure",
+        "TX-19 SQLite tolerates duplicate-column startup but rolls back an unexpected late failure and retries",
+        "TX-20 SQLite fresh and concurrent startup create a complete, repeatable schema and safe seed state",
+        "TX-20 SQLite legacy upgrade preserves two tenants, custom student fields, index and ID allocation"
+      ]
+    },
+    {
+      "stage": "test:tenant-isolation",
+      "file": "server/tests/a1-transaction-ownership.test.js",
+      "engine": "sqlite",
+      "runner": "node:test",
+      "cases": [
+        "A1 sqlite TX-01 mixed adapters commit exactly once",
+        "A1 sqlite TX-02 late throw rolls back both interfaces",
+        "A1 sqlite TX-03 both interfaces see current owner writes",
+        "A1 sqlite TX-04 sequential and re-entrant nesting remains provisional",
+        "A1 sqlite TX-05 caught nested JavaScript failure retains first cause",
+        "A1 sqlite TX-05 uncaught nested JavaScript failure rolls back outer",
+        "A1 sqlite TX-06 caught direct and nested SQL failures taint ownership",
+        "A1 sqlite TX-06 uncaught direct and nested SQL failures preserve native code",
+        "A1 sqlite TX-07 overlapping siblings reject before second callback",
+        "A1 sqlite TX-08 awaited ordinary batches preserve dispatch and result order",
+        "A1 sqlite TX-08 missing ownership and direct transaction control fail closed",
+        "A1 sqlite TX-09 detached calls after commit reject before dispatch",
+        "A1 sqlite TX-10 detached calls after rollback reject before dispatch",
+        "A1 sqlite TX-09 async callback settlement blocks a detached nested callback",
+        "A1 sqlite TX-10 rejected async callbacks preserve the first cause and block detached dispatch",
+        "A1 sqlite TX-09 immediate async completion denies direct raw and service SQL",
+        "A1 sqlite TX-09 async completion after an awaited write denies direct raw and service SQL",
+        "A1 sqlite TX-09 native async adoption of a fulfilled Promise denies direct raw and service SQL",
+        "A1 sqlite TX-09 ordinary return of a fulfilled Promise denies direct raw and service SQL",
+        "A1 sqlite TX-09 synchronously resolving thenable denies detached SQL and retains ownership of awaited SQL",
+        "A1 sqlite TX-10 rejected outer callback denies direct raw and service SQL and retains the original failure",
+        "A1 sqlite TX-10 rejected nested callback denies direct raw and service SQL and retains the original failure",
+        "A1 sqlite TX-11 pending driver work blocks finalization and is rolled back",
+        "A1 sqlite TX-16 unrelated raw and service operations wait for rollback",
+        "A1 sqlite TX-17 native busy COMMIT rolls back and releases safely",
+        "A1 sqlite TX-17 rollback failure quarantines handle before queued work"
+      ]
+    },
+    {
+      "stage": "test:tenant-isolation",
+      "file": "server/tests/a1-transaction-postgres.test.js",
+      "engine": "postgres",
+      "runner": "node:test",
+      "cases": [
+        "TX-12 PostgreSQL acquisition failure does not start the callback or leak a client",
+        "TX-12 PostgreSQL BEGIN failure preserves the cause and releases the acquired client once",
+        "TX-13 PostgreSQL deferred constraint failure at COMMIT rejects without persisting rows",
+        "TX-13 PostgreSQL ROLLBACK command tag cannot be reported as a successful COMMIT",
+        "TX-13 PostgreSQL lost commit acknowledgement discards the client and never replays the unit",
+        "TX-14 PostgreSQL rollback failure preserves the callback cause and discards the unsafe client once",
+        "TX-15 mounted academic assignments isolate overlapping synthetic tenant transactions"
+      ]
+    },
+    {
+      "stage": "test:tenant-isolation",
+      "file": "server/tests/legacy-academic.tenant.test.js",
+      "engine": "postgres",
+      "runner": "node:test",
+      "cases": [
+        "both verified owners create each academic resource using session ownership despite supplied tenant identifiers",
+        "academic lists and every dashboard data source remain private in both directions",
+        "dashboard groups subject names that collide with Object prototype properties safely",
+        "foreign syllabus updates and all academic deletions return 404 without modifying either institution",
+        "foreign teachers and lecture references are rejected before inserts or related status changes",
+        "malformed or missing record references fail closed without SQL errors or writes",
+        "authorized syllabus edits, own deletions and lecture-child cleanup still work independently",
+        "academic endpoints require authentication and the legacy parent lookup remains closed"
+      ]
+    },
+    {
+      "stage": "test:tenant-isolation",
+      "file": "server/tests/payment-webhook.tenant.test.js",
+      "engine": "postgres",
+      "runner": "node:test",
+      "cases": [
+        "tenant notes and another institution signature cannot authorize payment-link mutations",
+        "registered target selects its credentials and event IDs are independent for each institution",
+        "conflicting payment, link and secondary-entity tenant references leave financial records unchanged",
+        "captured status callbacks update only their registered tenant payment link",
+        "valid paid callbacks post only the registered institution ledger and remain idempotent",
+        "refund callbacks cannot cross institution ownership and valid callbacks affect only their payment",
+        "unauthenticated requests cannot create missing fee settings or reveal target validity"
+      ]
+    },
+    {
+      "stage": "test:tenant-isolation",
+      "file": "server/tests/receipt-pdf.tenant.test.js",
+      "engine": "postgres",
+      "runner": "node:test",
+      "cases": [
+        "receipt generation requires a tenant and same-number receipts cannot overwrite any tenant files",
+        "signature images are read only from the owning tenant and unsafe legacy references are omitted",
+        "real authenticated receipt downloads return only the owning tenant bytes in both directions",
+        "legacy shared files, foreign paths, missing files and traversal paths cannot be downloaded",
+        "directory junctions cannot redirect receipt roots, tenant directories, downloads or signature roots",
+        "a foreign provider payment identifier never returns another tenant payment as an idempotent result",
+        "a second tenant receipt-number database conflict cannot overwrite the first tenant receipt"
+      ]
+    },
+    {
+      "stage": "test:mail",
+      "file": "server/tests/email-outbox.lifecycle.test.js",
+      "engine": "sqlite",
+      "runner": "node:test",
+      "cases": [
+        "email outbox sends verification email, redacts payload, and mirrors token delivery state",
+        "temporary SMTP failure becomes retry, then the due-job processor delivers it",
+        "stale processing records are reclaimed by the due-job processor",
+        "fifth temporary SMTP failure becomes permanently failed and clears raw token payload",
+        "permanent SMTP failure clears raw token payload immediately",
+        "development-skipped mail is not marked sent",
+        "two concurrent workers cannot send the same outbox record twice",
+        "queueing a replacement verification email does not invalidate the last delivered token",
+        "successful delivery supersedes only older tokens and older workers cannot invalidate newer tokens",
+        "permanent replacement delivery failure preserves previous token and revokes only the replacement",
+        "old-link verification succeeds while a resend is pending and cancels queued replacements",
+        "worker does not send a verification email after the user is already verified",
+        "authenticated resend deduplicates a recently queued verification email",
+        "repeated onboarding for an unverified owner resumes pending access without starting trial",
+        "successful owner verification activates tenant and subscription exactly once",
+        "current subscription invariant rejects multiple non-deleted subscription rows",
+        "revoked user invite is cancelled before mail delivery",
+        "generic invite acceptance cannot create an owner",
+        "active platform super admin can create and revoke owner recovery while inactive admin is rejected",
+        "owner recovery acceptance creates one verified owner with tenant and platform audits"
+      ]
+    },
+    {
+      "stage": "test:mail",
+      "file": "server/tests/mail.service.integration.test.js",
+      "engine": "mocked-transport-and-local-SMTP",
+      "runner": "node:test",
+      "cases": [
+        "verification email is sent through an injected mail transport",
+        "owner recovery email identifies the institute and expiry",
+        "mail delivery throws when SMTP does not accept the recipient",
+        "mail delivery wraps transport-level SMTP failures",
+        "mail delivery preserves SMTP configuration errors",
+        "verification email is sent through real Nodemailer SMTP transport against a mock server"
+      ]
+    },
+    {
+      "stage": "test:authz",
+      "file": "server/tests/student-followups.authorization.test.js",
+      "engine": "sqlite",
+      "runner": "node:test",
+      "cases": [
+        "management roles receive explicit full follow-up DTOs",
+        "accountant and basic user cannot access student follow-ups",
+        "counsellor receives only assigned counselling task reduced DTO",
+        "teacher receives only academic fields for assigned students and 404 for unassigned students",
+        "profile and attendance do not reintroduce full follow-up rows for teachers",
+        "management users cannot read or mutate another tenant student history and follow-ups",
+        "follow-up automation only enumerates and escalates the authenticated tenant",
+        "finance reports, reminders, automation, provider status, and audit logs remain tenant-scoped",
+        "attendance corrections, automation logs, and batch discipline remain tenant-scoped",
+        "teacher operations, staff attendance, and leave workflows remain tenant-scoped",
+        "test performance, parent reports, remediation, and OMR data remain tenant-scoped",
+        "academic results, doubt sessions, revision plans, and remedial actions remain tenant-scoped",
+        "AI Lab dashboard, records, references, and mutations remain tenant-scoped",
+        "legacy parent lookup never discloses student, fee, or attendance data"
+      ]
+    },
+    {
+      "stage": "test:imports",
+      "file": "server/tests/imports.transaction.test.js",
+      "engine": "sqlite",
+      "runner": "node:test",
+      "cases": [
+        "student commit and business rollback are atomic",
+        "guardian commit and business rollback are atomic",
+        "fee opening-balance commit and business rollback are atomic"
+      ]
+    },
+    {
+      "stage": "test:ui",
+      "file": "tests/ui/app.spec.js",
+      "engine": "sqlite-backed-app/chromium",
+      "runner": "playwright:chromium",
+      "cases": [
+        "admin can login, view dashboard, toggle theme, and logout",
+        "teacher role only sees teacher-allowed modules in the sidebar",
+        "email verification link submits its token and shows success"
+      ]
+    }
+  ]
+}

@@ -3,29 +3,16 @@ import net from 'node:net';
 import path from 'node:path';
 import process from 'node:process';
 import { spawn, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { CASE_STAGES, loadVerificationCaseManifest, runVerificationCases } from './verification-cases.mjs';
+import { readVerificationSource, startVerificationAttempt } from './verification-attempt.mjs';
+import { INTEGRATION_STAGES, validateVerificationProof } from './verification-proof.mjs';
 
 const workspaceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-if (!process.env.POSTGRES_TEST_ADMIN_URL) {
-  throw new Error('Verification requires POSTGRES_TEST_ADMIN_URL pointing to postgres on a disposable loopback PostgreSQL cluster. See docs/development/a03-postgres-migrations.md.');
-}
+const requireFromServer = createRequire(new URL('../server/package.json', import.meta.url));
 const verificationDatabasePath = path.join(workspaceRoot, 'storage', 'verification', `verify-${process.pid}.sqlite`);
 const apiBase = 'http://localhost:4000/api';
-const stages = [
-  'build',
-  'check:env',
-  'check:legacy',
-  'check:tenant',
-  'check:security',
-  'test:data-safety',
-  'test:postgres:migrations',
-  'test:tenant-isolation',
-  'test:mail',
-  'test:authz',
-  'test:imports',
-  'test:smoke',
-  'test:ui',
-];
 const verificationEnv = {
   ...process.env,
   NODE_ENV: 'test',
@@ -170,10 +157,21 @@ async function stopApi() {
   if (hasApiExited()) return;
   apiServer.kill('SIGTERM');
 
-  await Promise.race([
-    new Promise((resolve) => apiServer.once('exit', resolve)),
-    new Promise((resolve) => setTimeout(resolve, 5_000)),
-  ]);
+  const waitForExit = async () => {
+    if (hasApiExited()) return;
+    let timer;
+    let onExit;
+    try {
+      await Promise.race([
+        new Promise(resolve => { onExit = resolve; apiServer.once('exit', onExit); }),
+        new Promise(resolve => { timer = setTimeout(resolve, 5_000); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      apiServer.removeListener('exit', onExit);
+    }
+  };
+  await waitForExit();
 
   if (!hasApiExited()) {
     if (process.platform === 'win32') {
@@ -184,12 +182,17 @@ async function stopApi() {
     } else {
       apiServer.kill('SIGKILL');
     }
+    await waitForExit();
+    if (!hasApiExited()) throw new Error('The owned synthetic verification API did not stop.');
   }
 }
 
 function runStage(stage) {
   console.log(`\n=== npm run ${stage} ===\n`);
   const stageEnv = { ...verificationEnv };
+  delete stageEnv.A1_TEST_ENGINE;
+  delete stageEnv.A1_CHARACTERIZATION_BASELINE;
+  if (CASE_STAGES.has(stage)) return runVerificationCases(stage, { cwd: workspaceRoot, env: stageEnv });
   // Build the browser bundle in production mode; runtime and test stages stay isolated.
   if (stage === 'build') stageEnv.NODE_ENV = 'production';
   const command = process.platform === 'win32' ? (process.env.ComSpec || 'cmd.exe') : 'npm';
@@ -205,31 +208,66 @@ function runStage(stage) {
   if (result.status !== 0) throw Object.assign(new Error(`${stage} failed`), { exitCode: result.status || 1 });
 }
 
+const proofDirectory = path.join(workspaceRoot, 'storage', 'readiness');
+const attempt = startVerificationAttempt(proofDirectory);
 try {
-  for (const stage of stages) {
-    if (stage === 'test:smoke') await startApi();
-    runStage(stage);
-    if (stage === 'test:smoke') await stopApi();
+  const source = readVerificationSource(workspaceRoot, process.env.VERIFICATION_EXPECTED_REVISION);
+  const manifest = loadVerificationCaseManifest(workspaceRoot);
+  if (manifest.sha256 !== source.caseManifestSha256) throw new Error('Verification case manifest differs from the selected revision.');
+  if (!process.env.POSTGRES_TEST_ADMIN_URL) {
+    throw new Error('Verification requires POSTGRES_TEST_ADMIN_URL for an approved disposable PostgreSQL fixture.');
   }
+  const suites = [];
+  const stageResults = [];
+  try {
+    for (const supplemental of ['test:postgres:fixture-safety', 'product:test']) {
+      suites.push(runStage(supplemental));
+    }
+    for (const stage of INTEGRATION_STAGES) {
+      const startedAt = new Date().toISOString();
+      if (stage === 'test:smoke') await startApi();
+      const suite = runStage(stage);
+      if (suite) suites.push(suite);
+      if (stage === 'test:smoke') await stopApi();
+      stageResults.push({ stage, status: 'PASSED', startedAt, finishedAt: new Date().toISOString() });
+    }
+  } finally {
+    try { await stopApi(); }
+    finally { removeVerificationDatabase(); }
+  }
+
+  const finalSource = readVerificationSource(workspaceRoot, source.testedCommit);
+  if (finalSource.testedTree !== source.testedTree || finalSource.caseManifestSha256 !== source.caseManifestSha256
+      || finalSource.featureRegistrySha256 !== source.featureRegistrySha256) throw new Error('Verification source or evidence inputs changed during execution.');
+  const proof = {
+    formatVersion: 2,
+    ...source,
+    attemptId: attempt.attemptId,
+    startedAt: attempt.startedAt,
+    verifiedAt: new Date().toISOString(),
+    nodeVersion: process.version,
+    fixtureRuntime: {
+      pgDriver: requireFromServer('pg/package.json').version,
+      postgresMajor: 18,
+      targetKind: process.env.GITHUB_ACTIONS === 'true' ? 'github-actions-service' : 'local-disposable',
+    },
+    stages: INTEGRATION_STAGES,
+    stageResults,
+    suites,
+    status: 'PASSED',
+  };
+  const result = validateVerificationProof(proof, {
+    expectedRevision: source.testedCommit,
+    expectedTree: source.testedTree,
+    expectedRegistrySha256: source.featureRegistrySha256,
+    expectedCaseManifestSha256: source.caseManifestSha256,
+    expectedCases: manifest.expectedCases,
+  });
+  if (!result.passed) throw new Error(result.detail);
+  attempt.succeed(proof);
+  console.log('Verification proof created: ' + path.join(proofDirectory, 'latest-verification-proof.json'));
 } catch (error) {
+  attempt.fail();
   process.exitCode = error.exitCode || 1;
   throw error;
-} finally {
-  await stopApi();
-  removeVerificationDatabase();
 }
-
-const proofDirectory = path.join(workspaceRoot, 'storage', 'readiness');
-const proofPath = path.join(proofDirectory, 'latest-verification-proof.json');
-const proof = {
-  formatVersion: 1,
-  verifiedAt: new Date().toISOString(),
-  nodeVersion: process.version,
-  stages,
-  status: 'PASSED',
-};
-fs.mkdirSync(proofDirectory, { recursive: true });
-const temporaryPath = `${proofPath}.${process.pid}.tmp`;
-fs.writeFileSync(temporaryPath, `${JSON.stringify(proof, null, 2)}\n`, { flag: 'wx' });
-fs.renameSync(temporaryPath, proofPath);
-console.log(`Verification proof created: ${proofPath}`);

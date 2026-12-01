@@ -1,24 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const crypto = require('node:crypto');
-const { Client } = require('pg');
-const { dropOwnedFixtureDatabase } = require('./postgres-fixture');
+const { createPostgresFixture } = require('./postgres-fixture');
 const express = require('express');
 
-if (!process.env.POSTGRES_TEST_ADMIN_URL) {
-  throw new Error('POSTGRES_TEST_ADMIN_URL is required; real PostgreSQL academic isolation tests must not be skipped.');
-}
-const administratorUrl = new URL(process.env.POSTGRES_TEST_ADMIN_URL);
-if (!['postgres:', 'postgresql:'].includes(administratorUrl.protocol)
-  || !['127.0.0.1', 'localhost', '[::1]'].includes(administratorUrl.hostname)
-  || administratorUrl.pathname !== '/postgres') {
-  throw new Error('Academic isolation tests require postgres on a disposable loopback PostgreSQL cluster.');
-}
-const databaseName = `institute_academic_test_${crypto.randomBytes(8).toString('hex')}`;
-const databaseUrl = new URL(administratorUrl);
-databaseUrl.pathname = `/${databaseName}`;
-const administrator = new Client({ connectionString: administratorUrl.toString(), connectionTimeoutMillis: 10000 });
-let databaseCreated = false, administratorConnected = false, db, server, baseUrl;
+let postgresFixture, db, server, baseUrl;
 const owners = [];
 const families = [
   ['syllabus', 'academic_syllabus'], ['calendar', 'academic_calendars'],
@@ -50,14 +35,11 @@ function academicPayload(family, owner) {
 }
 
 test.before(async () => {
-  await administrator.connect();
-  administratorConnected = true;
-  await administrator.query(`CREATE DATABASE "${databaseName}"`);
-  databaseCreated = true;
+  postgresFixture = await createPostgresFixture('academic');
   // These tests never load the user's operational .env or mutate its datastore.
   require('dotenv').config = () => ({ parsed: {} });
   Object.assign(process.env, {
-    NODE_ENV: 'test', PORT: '4000', DATABASE_URL: databaseUrl.toString(), DATABASE_SSL: 'false',
+    NODE_ENV: 'test', PORT: '4000', DATABASE_URL: postgresFixture.url, DATABASE_SSL: 'false',
     JWT_SECRET: 'academic-isolation-fixture-secret-at-least-thirty-two-characters',
     APP_URL: 'http://localhost:5173', API_URL: 'http://localhost:4000/api', CORS_ORIGINS: 'http://localhost:5173',
     ADMIN_USERNAME: '', ADMIN_PASSWORD: '', EMAIL_OUTBOX_WORKER_ENABLED: 'false', ALLOW_REGISTRATION: 'false',
@@ -108,15 +90,11 @@ test.before(async () => {
 test.after(async () => {
   try {
     if (server) await new Promise((resolve) => server.close(resolve));
-    if (db) await db.close();
   } finally {
-    if (administratorConnected) {
-      try {
-        if (databaseCreated) {
-          assert.match(databaseName, /^institute_academic_test_[a-f0-9]{16}$/);
-          await dropOwnedFixtureDatabase(administrator, databaseName);
-        }
-      } finally { await administrator.end(); }
+    try {
+      if (db) await db.close();
+    } finally {
+      await postgresFixture?.cleanup();
     }
   }
 });
