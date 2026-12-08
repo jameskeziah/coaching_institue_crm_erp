@@ -46,6 +46,14 @@ Executed locally on 20 November 2026 with Node 24.13.1 / npm 11.8.0: clean insta
 
 The install-time dependency audit still reports 30 advisories (2 low, 8 moderate, 17 high, 3 critical). A02 does not change the lockfile or claim those dependencies are repaired.
 
+## A2a disposable verification evidence
+
+`npm run verify` requires a clean checkout and an explicitly configured disposable PostgreSQL target. GitHub provisions the existing service and selects its checked-out revision through `VERIFICATION_EXPECTED_REVISION`. For local verification, use the checkout at the intended revision and a previously verified disposable cluster. Set `POSTGRES_TEST_ADMIN_URL` and `A1_TEST_PG_DATA_DIR` through the local environment. All PostgreSQL suites verify the target and use a unique owned database. Cleanup waits for connections to close and drops only the database created by each suite.
+
+The version 2 proof keeps all 13 stages. It includes commit, Git tree, registry digest, reviewed case manifest digest, attempt ID, runtime, timestamps, stage outcomes and exact named case outcomes. The 158-case manifest includes the fixture safety and governance suites, which run as required checks within the gate. Review and update the manifest explicitly when a required case changes. `npm run test:verification-harness` exercises proof validity and attempt ownership with synthetic inputs.
+
+Pilot readiness requires the intended revision through `VERIFICATION_EXPECTED_REVISION`. It checks the independently selected revision and its manifest, the latest attempt, all required evidence and the freshness limit. The default window is 24 hours. A failed or interrupted attempt invalidates previous success. If an interrupted attempt leaves `storage/readiness/.verification.lock`, verify that the owned verification processes have stopped before removing that specific lock and running the full gate again.
+
 ## Boundaries and next task
 
 PostgreSQL initialization still needs A03: unchanged main fails on a fresh isolated database because `ai_lab_students` references `students` before that table exists. The data-safety PostgreSQL self-test checks guardrails rather than executing an actual restore. Existing business integration tests use SQLite.

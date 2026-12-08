@@ -5,6 +5,8 @@ const path = require('node:path');
 const test = require('node:test');
 const { createPostgresFixture, validateCiService, parseCiSystemIdentifier } = require('./a1-transaction-fixture');
 
+const { createPostgresFixture: createSharedFixture, withPostgresFixture, requireFixtureUrl } = require('./postgres-fixture');
+
 const containerId = 'a'.repeat(64);
 const networkId = 'b'.repeat(64);
 const networkName = 'synthetic_a1_network';
@@ -43,7 +45,7 @@ const ciLiveIdentity = {
   version: '180003', isolation: 'read committed', directory: '/fixture-only/pgdata',
 };
 
-function fakePostgres(identity = ciLiveIdentity, liveSystemId = systemIdentifier) {
+function fakePostgres(identity = ciLiveIdentity, liveSystemId = systemIdentifier, faults = {}) {
   const calls = [];
   const created = [];
   const dropped = [];
@@ -51,9 +53,14 @@ function fakePostgres(identity = ciLiveIdentity, liveSystemId = systemIdentifier
   class PgClient {
     constructor() { calls.push('construct'); }
     async connect() { calls.push('connect'); }
-    async end() { calls.push('end'); }
+    async end() {
+      calls.push('end');
+      if (faults.end) throw faults.end;
+    }
 
-    async query(sql, params) {
+    async query(statement, args) {
+      const { text: sql, values: params } = typeof statement === 'string'
+        ? { text: statement, values: args } : statement;
       if (/\bcurrent_database\(\)/i.test(sql)) {
         calls.push('identity');
         return { rows: [identity] };
@@ -62,20 +69,23 @@ function fakePostgres(identity = ciLiveIdentity, liveSystemId = systemIdentifier
         calls.push('system identity');
         return { rows: [{ systemIdentifier: liveSystemId }] };
       }
-      const create = /^CREATE DATABASE "(institute_a1_test_[a-f0-9]{16})"$/i.exec(sql);
+      const create = /^CREATE DATABASE "(institute_(?:a1|migration|academic|payment|receipt)_test_[a-f0-9]{16})"$/i.exec(sql);
       if (create) {
         calls.push('create');
+        if (faults.create) throw faults.create;
         created.push(create[1]);
         return { rows: [] };
       }
       if (/\bpg_stat_activity\b/i.test(sql)) {
         calls.push('confirm no sessions');
         assert.deepEqual(params, created);
-        return { rowCount: 0, rows: [] };
+        assert.ok(Number.isInteger(statement.query_timeout) && statement.query_timeout > 0);
+        return { rowCount: faults.liveSessions?.() ?? 0 };
       }
-      const drop = /^DROP DATABASE "(institute_a1_test_[a-f0-9]{16})"$/i.exec(sql);
+      const drop = /^DROP DATABASE "(institute_(?:a1|migration|academic|payment|receipt)_test_[a-f0-9]{16})"$/i.exec(sql);
       if (drop) {
         calls.push('drop');
+        if (faults.drop) throw faults.drop;
         dropped.push(drop[1]);
         return { rows: [] };
       }
@@ -151,7 +161,7 @@ test('A1 fixture guard rejects missing, malformed or ambiguous system identifier
   }
 });
 
-test('A1 fixture guard creates and drops only one owned CI database after exact live identity checks', async () => {
+test('A1 fixture guard creates and drops only one owned CI database after exact live identity checks', async (t) => {
   const fake = fakePostgres();
   const fixture = await createPostgresFixture(ciEnv(), fake.PgClient);
   try {
@@ -165,10 +175,55 @@ test('A1 fixture guard creates and drops only one owned CI database after exact 
   }
   assert.deepEqual(fake.dropped, fake.created);
   assert.deepEqual(fake.calls.slice(-3), ['confirm no sessions', 'drop', 'end']);
+  await fixture.cleanup();
+  assert.equal(fake.dropped.length, 1);
+
+  const environment = ciEnv();
+  for (const suite of ['migration', 'academic', 'payment', 'receipt']) {
+    const scoped = fakePostgres();
+    const owned = await createSharedFixture(suite, environment, scoped.PgClient);
+    assert.match(owned.name, new RegExp(`^institute_${suite}_test_[a-f0-9]{16}$`));
+    assert.equal(requireFixtureUrl(owned.url, suite, environment).pathname, `/${owned.name}`);
+    assert.throws(() => requireFixtureUrl(owned.url, 'a1', environment));
+    assert.throws(() => requireFixtureUrl(owned.url.replace('127.0.0.1', '192.0.2.1'), suite, environment));
+    await owned.cleanup();
+    assert.deepEqual(scoped.dropped, scoped.created);
+  }
+
+  const createError = new Error('synthetic uncertain CREATE');
+  const interruptedCreate = fakePostgres(ciLiveIdentity, systemIdentifier, { create: createError });
+  await assert.rejects(createPostgresFixture(environment, interruptedCreate.PgClient), error => error === createError);
+  assert.deepEqual(interruptedCreate.calls, ['construct', 'connect', 'identity', 'system identity', 'create', 'end']);
+
+  const exerciseError = new Error('synthetic fixture case failure');
+  const failedCase = fakePostgres();
+  await assert.rejects(withPostgresFixture('migration', () => { throw exerciseError; }, environment, failedCase.PgClient),
+    error => error === exerciseError);
+  assert.deepEqual(failedCase.dropped, failedCase.created);
+
+  const dropError = new Error('synthetic uncertain DROP');
+  const interruptedDrop = fakePostgres(ciLiveIdentity, systemIdentifier, { drop: dropError });
+  const undropped = await createPostgresFixture(environment, interruptedDrop.PgClient);
+  await assert.rejects(undropped.cleanup(), error => error === dropError);
+  await assert.rejects(undropped.cleanup(), error => error === dropError);
+  assert.deepEqual(interruptedDrop.calls.slice(-3), ['confirm no sessions', 'drop', 'end']);
+  assert.equal(interruptedDrop.calls.filter(call => call === 'drop').length, 1);
+
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const busy = fakePostgres(ciLiveIdentity, systemIdentifier, { liveSessions: () => { now += 10001; return 1; } });
+  const occupied = await createPostgresFixture(environment, busy.PgClient);
+  await assert.rejects(occupied.cleanup(), /Fixture connections did not close/);
+  assert.deepEqual(busy.calls.slice(-2), ['confirm no sessions', 'end']);
+  assert.deepEqual(busy.dropped, []);
 });
 
 test('A1 fixture guard rejects invalid CI declarations before constructing any connection', async () => {
   const invalid = [
+    ['application URL cannot replace explicit fixture target', env => {
+      env.DATABASE_URL = env.POSTGRES_TEST_ADMIN_URL;
+      delete env.POSTGRES_TEST_ADMIN_URL;
+    }],
     ['missing GitHub Actions context', env => { delete env.GITHUB_ACTIONS; }],
     ['missing container ID', env => { delete env.A1_PG_SERVICE_ID; }],
     ['short container ID', env => { env.A1_PG_SERVICE_ID = 'abc'; }],
@@ -239,6 +294,11 @@ test('A1 fixture guard rejects a foreign local realpath or nonloopback server ad
   await withLocalDirectory(async (directory, other) => {
     const env = { POSTGRES_TEST_ADMIN_URL: localAdminUrl, A1_TEST_PG_DATA_DIR: directory };
     const identity = { ...ciLiveIdentity, username: localRole, port: 52153, host: '127.0.0.1', directory };
+    const wrongRole = { ...env, POSTGRES_TEST_ADMIN_URL: localAdminUrl.replace(localRunId, 'd'.repeat(16)) };
+    const beforeConnect = fakePostgres(identity);
+    await assert.rejects(createPostgresFixture(wrongRole, beforeConnect.PgClient));
+    assert.deepEqual(beforeConnect.calls, []);
+
     for (const drift of [{ directory: other }, { host: serverAddress }]) {
       const fake = fakePostgres({ ...identity, ...drift });
       await assert.rejects(createPostgresFixture(env, fake.PgClient));
