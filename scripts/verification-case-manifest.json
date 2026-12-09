@@ -382,6 +382,17 @@
         "SQLite A3a migration invalidates legacy sessions and preserves new credentials on repeat",
         "SQLite A3a migration rolls back session revocation and schema after a late failure"
       ]
+    },
+    {
+      "stage": "test:imports",
+      "file": "server/tests/imports.postgres.transaction.test.js",
+      "engine": "postgres",
+      "runner": "node:test",
+      "cases": [
+        "PostgreSQL student roster import commit and business reversal are atomic",
+        "PostgreSQL guardian import commit and business reversal are atomic",
+        "PostgreSQL fee opening-balance import commit and business reversal are atomic"
+      ]
     }
   ]
 }
