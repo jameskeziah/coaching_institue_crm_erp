@@ -23,7 +23,7 @@ Object.assign(process.env, {
 });
 
 const { all, close, get, migrate, run } = require('../db');
-const { createAccessToken, generateId } = require('../services/token.service');
+const { createTestAccessToken } = require('./session-test-fixture');
 const importsRoutes = require('../routes/imports.routes');
 
 let context;
@@ -128,14 +128,14 @@ test.before(async () => {
      VALUES (?, 'Import Owner', ?, 'hash', 'hash', 'owner', ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
     [username, `${username}@example.test`, tenant.id]
   );
-  context.token = createAccessToken({
+  context.token = await createTestAccessToken({ get, run }, {
     id: userResult.lastID,
     username,
     email: `${username}@example.test`,
     role: 'owner',
     tenant_id: tenant.id,
     email_verified_at: new Date().toISOString(),
-  }, generateId('ses'));
+  });
   context.server = await startServer();
 });
 

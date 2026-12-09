@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { changePassword, fetchConfig, login, register, setToken } from '../api';
+import { changePassword, fetchConfig, login, register, resendVerificationEmail, setToken } from '../api';
 import { useAuth } from '../AuthContext';
 
 export default function AuthBar() {
@@ -12,6 +12,7 @@ export default function AuthBar() {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [allowRegistration, setAllowRegistration] = useState(false);
+  const needsVerification = user && !user.emailVerifiedAt;
 
   useEffect(() => {
     fetchConfig()
@@ -70,18 +71,39 @@ export default function AuthBar() {
     }
   }
 
-  function handleLogout() {
-    logout();
-    setFormData({ username: '', password: '' });
-    setPasswordForm({ currentPassword: '', newPassword: '' });
+  async function handleLogout() {
+    setLoading(true);
+    setError('');
+    try {
+      await logout();
+      setFormData({ username: '', password: '' });
+      setPasswordForm({ currentPassword: '', newPassword: '' });
+      setMessage('');
+    } catch {
+      setError('Could not sign out. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleResendVerification() {
+    setLoading(true);
     setMessage('');
     setError('');
+    try {
+      const result = await resendVerificationEmail();
+      setMessage(result.message || 'Verification email queued.');
+    } catch (err) {
+      setError(err.message || err.error || 'Could not resend verification email.');
+    } finally {
+      setLoading(false);
+    }
   }
 
   return (
     <div className="flex max-w-sm flex-col items-end gap-3">
-      {message ? <div className="rounded-md bg-emerald-50 px-3 py-2 text-right text-xs text-emerald-800">{message}</div> : null}
-      {error ? <div className="rounded-md bg-rose-50 px-3 py-2 text-right text-xs text-rose-800">{error}</div> : null}
+      {message ? <div role="status" className="rounded-md bg-emerald-50 px-3 py-2 text-right text-xs text-emerald-800">{message}</div> : null}
+      {error ? <div role="alert" className="rounded-md bg-rose-50 px-3 py-2 text-right text-xs text-rose-800">{error}</div> : null}
 
       {user ? (
         <>
@@ -89,7 +111,8 @@ export default function AuthBar() {
             Signed in: <strong>{user.username}</strong>
             {user.role ? <span className="ml-2 text-slate-500">({user.role})</span> : null}
           </div>
-          {showPasswordForm ? (
+          {needsVerification ? <p className="text-right text-sm">Verify your email to access your institute.</p> : null}
+          {!needsVerification && showPasswordForm ? (
             <form onSubmit={handleChangePassword} className="flex flex-col gap-2">
               <input
                 type="password"
@@ -116,10 +139,16 @@ export default function AuthBar() {
             </form>
           ) : (
             <div className="flex gap-2">
-              <button onClick={() => setShowPasswordForm(true)} className="rounded-md border px-3 py-1 text-sm">
-                Change password
-              </button>
-              <button onClick={handleLogout} className="rounded-md bg-rose-500 px-3 py-1 text-sm text-white">
+              {needsVerification ? (
+                <button onClick={handleResendVerification} disabled={loading} className="rounded-md border px-3 py-1 text-sm">
+                  Resend verification email
+                </button>
+              ) : (
+                <button onClick={() => setShowPasswordForm(true)} className="rounded-md border px-3 py-1 text-sm">
+                  Change password
+                </button>
+              )}
+              <button onClick={handleLogout} disabled={loading} className="rounded-md bg-rose-500 px-3 py-1 text-sm text-white">
                 Sign out
               </button>
             </div>

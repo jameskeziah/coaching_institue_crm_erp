@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { verifySyntheticRoleUser } from '../../scripts/verification-role-fixture.mjs';
 
 const apiBase = (process.env.API_URL || 'http://localhost:4000/api').replace(/\/+$/, '');
 const adminUsername = process.env.ADMIN_USERNAME;
@@ -26,6 +27,7 @@ async function loginThroughUi(page, username = adminUsername, password = adminPa
 async function createRoleUser(request, role) {
   const suffix = `${Date.now()}-${Math.round(Math.random() * 100000)}`;
   const username = `ui-${role}-${suffix}`;
+  const email = `${username}@example.test`;
   const password = `UiRole${suffix}!`;
 
   const login = await request.post(`${apiBase}/auth/login`, {
@@ -36,14 +38,16 @@ async function createRoleUser(request, role) {
 
   const created = await request.post(`${apiBase}/users`, {
     headers: { Authorization: `Bearer ${token}` },
-    data: { username, password, role },
+    data: { username, email, password, role },
   });
   expect(created.ok()).toBeTruthy();
+  const user = await created.json();
+  await verifySyntheticRoleUser({ id: user.id, email, role, tenantId: user.tenant_id });
 
   return { username, password };
 }
 
-test('admin can login, view dashboard, toggle theme, and logout', async ({ page }) => {
+test('admin can login, view dashboard, toggle theme, and logout', async ({ page, request }) => {
   await loginThroughUi(page);
 
   await page.getByRole('link', { name: 'Students', exact: true }).click();
@@ -61,8 +65,14 @@ test('admin can login, view dashboard, toggle theme, and logout', async ({ page 
   await page.getByRole('menuitem', { name: /Light/ }).click();
   await expect(page.locator('html')).toHaveClass(/light/);
 
+  const accessToken = await page.evaluate(() => localStorage.getItem('tps_token'));
+  const confirmedLogout = page.waitForResponse(response =>
+    response.url() === `${apiBase}/auth/logout` && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Sign out' }).click();
+  expect((await confirmedLogout).ok()).toBeTruthy();
   await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
+  const stale = await request.get(`${apiBase}/tenant/current`, { headers: { Authorization: `Bearer ${accessToken}` } });
+  expect(stale.status()).toBe(401);
 });
 
 test('teacher role only sees teacher-allowed modules in the sidebar', async ({ page, request }) => {

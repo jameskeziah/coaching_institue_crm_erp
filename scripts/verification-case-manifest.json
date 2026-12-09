@@ -288,6 +288,100 @@
         "teacher role only sees teacher-allowed modules in the sidebar",
         "email verification link submits its token and shows success"
       ]
+    },
+    {
+      "stage": "test:authz",
+      "file": "server/tests/active-session-token.test.js",
+      "engine": "node-unit",
+      "runner": "node:test",
+      "cases": [
+        "issued tenant credentials expose only the signed session binding to authorization",
+        "tenant credential verification rejects invalid purpose bindings algorithms and expiry"
+      ]
+    },
+    {
+      "stage": "test:authz",
+      "file": "server/tests/active-session.postgres.test.js",
+      "engine": "postgres",
+      "runner": "node:test",
+      "cases": [
+        "a valid session authorizes a protected write using current database data",
+        "missing malformed expired legacy and wrong-purpose credentials cannot authorize a write",
+        "absent revoked and expired sessions and mismatched principal bindings deny writes",
+        "logout revokes its session while another session for that account stays active",
+        "disablement revokes all sessions and account reactivation requires a fresh login",
+        "soft-deleted hard-deleted and unverified users cannot authorize protected writes",
+        "a role downgrade immediately removes former write access and re-upgrade needs fresh credentials",
+        "an incomparable role change cannot be acquired by an old access or refresh credential",
+        "password reset revokes all existing sessions and consumes its reset credential once",
+        "authenticated password change keeps its current session and revokes sibling sessions",
+        "platform suspension revokes institutional sessions and reactivation cannot restore them",
+        "current subscription eligibility and tenant isolation deny changes to protected data",
+        "a database validation error fails closed before the mounted write",
+        "revocation failure rolls back a password reset and token consumption together",
+        "logout denies later requests while a previously authorized in-flight write may complete"
+      ]
+    },
+    {
+      "stage": "test:authz",
+      "file": "server/tests/active-session.sqlite.test.js",
+      "engine": "sqlite",
+      "runner": "node:test",
+      "cases": [
+        "SQLite logout and user disablement revoke only the intended sessions",
+        "SQLite role changes and tenant reactivation require new sessions",
+        "SQLite rolls back a role change when its session revocation fails"
+      ]
+    },
+    {
+      "stage": "test:authz",
+      "file": "server/tests/active-session-races.test.js",
+      "engine": "postgres",
+      "runner": "node:test",
+      "cases": [
+        "password reset wins against login that checked the old credential",
+        "refresh admitted before logout cannot authorize any request after revocation",
+        "competing use of one reset token changes the password exactly once",
+        "suspension and reactivation during login cannot revive a stale tenant epoch"
+      ]
+    },
+    {
+      "stage": "test:authz",
+      "file": "server/tests/active-session.postgres.test.js",
+      "engine": "postgres",
+      "runner": "node:test",
+      "cases": [
+        "logout revocation failure returns a controlled error and allows a successful retry"
+      ]
+    },
+    {
+      "stage": "test:authz",
+      "file": "server/tests/active-session-races.test.js",
+      "engine": "postgres",
+      "runner": "node:test",
+      "cases": [
+        "access JWT expiring during the live session lookup cannot reach the protected handler"
+      ]
+    },
+    {
+      "stage": "test:postgres:migrations",
+      "file": "server/tests/active-session-migration.postgres.test.js",
+      "engine": "postgres",
+      "runner": "node:test",
+      "cases": [
+        "PostgreSQL A3a migration invalidates legacy sessions and preserves new credentials on repeat",
+        "PostgreSQL A3a migration rolls back session revocation and schema after a late failure"
+      ]
+    },
+    {
+      "stage": "test:postgres:migrations",
+      "file": "server/tests/active-session-migration.sqlite.test.js",
+      "engine": "sqlite",
+      "runner": "node:test",
+      "cases": [
+        "SQLite A3a migration invalidates legacy sessions and preserves new credentials on repeat",
+        "SQLite A3a migration rolls back session revocation and schema after a late failure"
+      ]
     }
   ]
 }

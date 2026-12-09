@@ -1802,9 +1802,9 @@ Recheck account and session state when supplied credentials may be stale.
 
 **Source evidence**
 
-- [server/middleware/auth.js](../../server/middleware/auth.js) · security · Bearer middleware reads role and email verification from signed access token claims.
-- [server/routes/auth.routes.js](../../server/routes/auth.routes.js) · backend · Refresh and credential changes inspect or revoke stored sessions.
-- [server/db.js](../../server/db.js) · database · User session rows include expiry and revocation metadata.
+- [server/middleware/auth.js](../../server/middleware/auth.js) · security · Tenant bearer middleware verifies credential purpose and establishes a live database-backed session principal.
+- [server/routes/auth.routes.js](../../server/routes/auth.routes.js) · backend · Login and refresh use current session state; logout, password reset and password change revoke sessions at their lifecycle boundaries.
+- [server/db.js](../../server/db.js) · database · A3a migration records authenticated roles and institution epochs and couples lifecycle changes to session revocation.
 
 **Related pull requests**
 

@@ -143,12 +143,16 @@ async function updateUserRole(req, res) {
         }
       }
 
-      await run(
+      const updated = await run(
         `UPDATE users
          SET role = ?, updated_at = CURRENT_TIMESTAMP
-         WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL`,
-        [role, id, tenantId]
+         WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL
+           AND COALESCE(role, '') = COALESCE(?, '')`,
+        [role, id, tenantId, existing.role]
       );
+      if (Number(updated.changes ?? updated.rowCount ?? 0) !== 1) {
+        throw Object.assign(new Error('User role changed. Refresh and try again.'), { status: 409 });
+      }
       const updatedUser = await get(
         `SELECT users.id, users.username, users.name, users.email, users.role, users.tenant_id, users.email_verified_at,
                 tenants.name AS tenantName, tenants.subscriptionPlan, tenants.subscriptionStatus

@@ -2,17 +2,18 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
+const os = require('node:os');
 const path = require('node:path');
 const express = require('express');
 
-const testDatabasePath = path.join(process.cwd(), 'server', 'test-student-followups.sqlite');
-fs.rmSync(testDatabasePath, { force: true });
+const testDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'institute-student-followups-'));
+const testDatabasePath = path.join(testDirectory, 'followups.sqlite');
 
 Object.assign(process.env, {
   NODE_ENV: 'test',
   JWT_SECRET: 'test-secret-that-is-longer-than-thirty-two-characters',
   PORT: '4000',
-  DATABASE_URL: './server/test-student-followups.sqlite',
+  DATABASE_URL: testDatabasePath,
   DATABASE_SSL: 'false',
   APP_URL: 'https://app.example.test',
   API_URL: 'https://api.example.test',
@@ -29,7 +30,7 @@ Object.assign(process.env, {
 });
 
 const { close, get, migrate, run } = require('../db');
-const { createAccessToken, generateId } = require('../services/token.service');
+const { createTestAccessToken } = require('./session-test-fixture');
 const studentsRoutes = require('../routes/students.routes');
 const legacyRoutes = require('../routes/legacy.routes');
 
@@ -74,18 +75,20 @@ async function createUser(tenantId, role, username) {
      VALUES (?, ?, ?, 'hash', 'hash', ?, ?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
     [username, username, `${username}@example.test`, role, tenantId]
   );
-  return {
+  const user = {
     id: result.lastID,
     username,
     email: `${username}@example.test`,
     role,
     tenant_id: tenantId,
   };
+  user.accessToken = await createTestAccessToken({ get, run }, user);
+  return user;
 }
 
 function authHeader(user) {
   return {
-    Authorization: `Bearer ${createAccessToken(user, generateId('ses'))}`,
+    Authorization: `Bearer ${user.accessToken}`,
   };
 }
 
@@ -190,6 +193,11 @@ test.before(async () => {
      VALUES ('Other Institute', 'other-followups', 'local', 'active', 'Active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
   );
   const secondTenantId = secondTenantResult.lastID;
+  await run(
+    `INSERT INTO tenant_subscriptions (id, tenant_id, plan, status, monthly_amount, currency)
+     VALUES ('other-followups-subscription', ?, 'local', 'active', 0, 'INR')`,
+    [secondTenantId]
+  );
   const secondTenantOwner = await createUser(secondTenantId, 'owner', 'other-tenant-owner-followups');
   const secondStudentResult = await run(
     `INSERT INTO students
@@ -929,5 +937,8 @@ test('legacy parent lookup never discloses student, fee, or attendance data', as
 test.after(async () => {
   await context?.server?.close();
   await close();
-  fs.rmSync(testDatabasePath, { force: true });
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    fs.rmSync(testDatabasePath + suffix, { force: true });
+  }
+  fs.rmdirSync(testDirectory);
 });

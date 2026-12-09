@@ -54,8 +54,8 @@ const {
   generateId,
   hashToken,
   getFutureDate,
-  createAccessToken,
 } = require('../services/token.service');
+const { createTestAccessToken } = require('./session-test-fixture');
 const { MailDeliveryError } = require('../services/mail.service');
 const authRoutes = require('../routes/auth.routes');
 const superAdminRoutes = require('../routes/super-admin.routes');
@@ -600,7 +600,7 @@ test('worker does not send a verification email after the user is already verifi
 test('authenticated resend deduplicates a recently queued verification email', async () => {
   const { tenant, user } = await createUserFixture();
   const server = await startAuthServer();
-  const accessToken = createAccessToken(user, generateId('ses'));
+  const accessToken = await createTestAccessToken({ get, run }, user);
 
   try {
     const first = await fetch(`${server.baseUrl}/api/auth/resend-verification`, {

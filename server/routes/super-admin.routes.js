@@ -110,15 +110,17 @@ router.patch(
         return res.status(400).json({ message: 'Invalid tenant status' });
       }
 
-      await updateTenantStatus({
-        tenantId: req.params.tenantId,
-        status,
-      });
+      await transaction(async () => {
+        await updateTenantStatus({
+          tenantId: req.params.tenantId,
+          status,
+        });
 
-      await logPlatformAction(req, 'TENANT_STATUS_UPDATED', {
-        targetType: 'tenant',
-        targetId: req.params.tenantId,
-        metadata: { status },
+        await logPlatformAction(req, 'TENANT_STATUS_UPDATED', {
+          targetType: 'tenant',
+          targetId: req.params.tenantId,
+          metadata: { status },
+        });
       });
 
       return res.json({ message: 'Tenant status updated successfully' });

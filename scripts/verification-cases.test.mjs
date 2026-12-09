@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadVerificationCaseManifest, verifyCaseReport } from './verification-cases.mjs';
@@ -6,14 +8,27 @@ import { loadVerificationCaseManifest, verifyCaseReport } from './verification-c
 const workspaceRoot = fileURLToPath(new URL('../', import.meta.url));
 
 test('reviewed manifest retains every required baseline suite with unique case identities', () => {
+  const manifest = JSON.parse(readFileSync(new URL('./verification-case-manifest.json', import.meta.url), 'utf8'));
+  const original = manifest.suites.slice(0, 16).flatMap(({ stage, file, engine, runner, cases }) =>
+    cases.map(title => [stage, file, engine, runner, title]));
+  assert.equal(original.length, 158);
+  assert.equal(createHash('sha256').update(JSON.stringify(original)).digest('hex'),
+    '93ffdce14acacc8998b05972e644cab08c5d5c05e1e7d021d1622b8c00e3350b');
+
+  const reviewedA3a = manifest.suites.slice(0, 20).flatMap(({ stage, file, engine, runner, cases }) =>
+    cases.map(title => [stage, file, engine, runner, title]));
+  assert.equal(reviewedA3a.length, 182);
+  assert.equal(createHash('sha256').update(JSON.stringify(reviewedA3a)).digest('hex'),
+    'd509aeb05cf442d32f15bfc7417a82475b96ddff3b72496d8bfae19e7363d000');
+
   const { sha256, expectedCases } = loadVerificationCaseManifest(workspaceRoot);
   assert.match(sha256, /^[a-f0-9]{64}$/);
   assert.deepEqual(Object.fromEntries(Object.entries(expectedCases).map(([stage, cases]) => [stage, cases.length])), {
-    'test:postgres:fixture-safety': 13, 'product:test': 7, 'test:postgres:migrations': 5, 'test:tenant-isolation': 87,
-    'test:mail': 26, 'test:authz': 14, 'test:imports': 3, 'test:ui': 3,
+    'test:postgres:fixture-safety': 13, 'product:test': 7, 'test:postgres:migrations': 9, 'test:tenant-isolation': 87,
+    'test:mail': 26, 'test:authz': 40, 'test:imports': 3, 'test:ui': 3,
   });
   const allCases = Object.values(expectedCases).flat();
-  assert.equal(new Set(allCases).size, 158);
+  assert.equal(new Set(allCases).size, 188);
   assert.equal(expectedCases['test:tenant-isolation'].filter(id => id.includes('::postgres::')).length, 55);
   assert.equal(expectedCases['test:tenant-isolation'].filter(id => id.includes('::sqlite::')).length, 32);
 });

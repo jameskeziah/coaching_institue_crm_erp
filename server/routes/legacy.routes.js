@@ -1,6 +1,4 @@
 const express = require('express');
-const jwt = require('jsonwebtoken');
-const bcrypt = require('bcryptjs');
 const { run, all, get } = require('../db');
 const { env } = require('../config/env');
 const authMiddleware = require('../middleware/auth');
@@ -9,7 +7,6 @@ const { requireAnyRole } = require('../middleware/rbac');
 const { ROLE_GROUPS, ROLES } = require('../config/roles');
 const { sendTemplateMessage } = require('../services/whatsapp-template.service');
 
-const SECRET = env.JWT_SECRET;
 const ALLOW_REGISTRATION = env.ALLOW_REGISTRATION;
 
 const router = express.Router();
@@ -98,12 +95,6 @@ router.get('/api/config', (req, res) => {
   });
 });
 
-async function ensure() {
-  await migrate();
-}
-
-const userRoles = ROLE_GROUPS.ALL_AUTHENTICATED;
-
 function requireFields(body, fields) {
   const missing = fields.filter((field) => {
     const value = body[field];
@@ -113,18 +104,6 @@ function requireFields(body, fields) {
     return `Missing required field${missing.length === 1 ? '' : 's'}: ${missing.join(', ')}`;
   }
   return null;
-}
-
-function publicUser(user) {
-  return {
-    id: user.id,
-    username: user.username,
-    role: user.role,
-    tenant_id: user.tenant_id || user.tenantId || null,
-    tenantName: user.tenantName || null,
-    subscriptionPlan: user.subscriptionPlan || null,
-    subscriptionStatus: user.subscriptionStatus || null,
-  };
 }
 
 function currentTenantId(req) {
@@ -156,39 +135,6 @@ function inferFollowupCategory(input = {}) {
   return 'OPERATIONAL';
 }
 
-// Auth: Register
-router.post('/api/auth/register', async (req, res) => {
-  if (!ALLOW_REGISTRATION) return res.status(403).json({ error: 'Registration is disabled' });
-  const { username, password } = req.body;
-  if (!username || !password) return res.status(400).json({ error: 'Missing credentials' });
-  if (password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
-  const existing = await get(`SELECT * FROM users WHERE username = ?`, [username]);
-  if (existing) return res.status(400).json({ error: 'User already exists' });
-  const tenant = await get(`SELECT * FROM tenants WHERE slug = ?`, ['miraku']);
-  const hashed = await bcrypt.hash(password, 10);
-  await run(`INSERT INTO users (username, password, role, tenant_id) VALUES (?, ?, ?, ?)`, [username, hashed, 'user', tenant?.id || null]);
-  res.json({ ok: true });
-});
-
-// Auth: Login
-router.post('/api/auth/login', async (req, res) => {
-  const { username, password } = req.body;
-  if (!username || !password) return res.status(400).json({ error: 'Missing credentials' });
-  const user = await get(
-    `SELECT users.*, tenants.name AS tenantName, tenants.subscriptionPlan, tenants.subscriptionStatus, tenants.status AS tenantStatus
-     FROM users
-     LEFT JOIN tenants ON tenants.id = users.tenant_id
-     WHERE users.username = ?`,
-    [username]
-  );
-  if (!user) return res.status(401).json({ error: 'Invalid credentials' });
-  if (user.tenantStatus && user.tenantStatus !== 'Active') return res.status(403).json({ error: 'Tenant is inactive' });
-  const match = await bcrypt.compare(password, user.password);
-  if (!match) return res.status(401).json({ error: 'Invalid credentials' });
-  const token = jwt.sign({ id: user.id, username: user.username, role: user.role, tenant_id: user.tenant_id || user.tenantId || null }, SECRET, { expiresIn: '8h' });
-  res.json({ token, user: publicUser(user) });
-});
-
 router.get('/api/tenant/current', authMiddleware, requireTenant, async (req, res) => {
   const tenantId = req.user.tenant_id || req.user.tenantId;
   if (!tenantId) return res.status(404).json({ error: 'Tenant not found' });
@@ -197,75 +143,6 @@ router.get('/api/tenant/current', authMiddleware, requireTenant, async (req, res
   res.json(tenant);
 });
 
-router.post('/api/auth/change-password', authMiddleware, requireTenant, async (req, res) => {
-  const { currentPassword, newPassword } = req.body;
-  if (!currentPassword || !newPassword) return res.status(400).json({ error: 'Missing password fields' });
-  if (newPassword.length < 10) return res.status(400).json({ error: 'New password must be at least 10 characters' });
-
-  const user = await get(`SELECT * FROM users WHERE id = ?`, [req.user.id]);
-  if (!user) return res.status(404).json({ error: 'User not found' });
-  const match = await bcrypt.compare(currentPassword, user.password);
-  if (!match) return res.status(401).json({ error: 'Current password is incorrect' });
-
-  const hashed = await bcrypt.hash(newPassword, 10);
-  await run(`UPDATE users SET password = ? WHERE id = ?`, [hashed, req.user.id]);
-  res.json({ ok: true });
-});
-
-router.get('/api/users', authMiddleware, requireTenant, requireAnyRole(ROLE_GROUPS.MANAGEMENT), async (req, res) => {
-  const users = await all(
-    `SELECT users.id, users.username, users.role, users.tenant_id, tenants.name AS tenantName, tenants.subscriptionPlan, tenants.subscriptionStatus
-     FROM users
-     LEFT JOIN tenants ON tenants.id = users.tenant_id
-     WHERE users.tenant_id = ?
-     ORDER BY users.username`,
-    [req.user.tenant_id || req.user.tenantId]
-  );
-  res.json(users.map(publicUser));
-});
-
-router.post('/api/users', authMiddleware, requireTenant, requireAnyRole(ROLE_GROUPS.MANAGEMENT), async (req, res) => {
-  const { username, password, role = 'user' } = req.body;
-  if (!username || !password) return res.status(400).json({ error: 'Missing username or password' });
-  if (password.length < 10) return res.status(400).json({ error: 'Password must be at least 10 characters' });
-  if (!userRoles.includes(role)) return res.status(400).json({ error: 'Invalid role' });
-
-  const existing = await get(`SELECT * FROM users WHERE username = ?`, [username]);
-  if (existing) return res.status(400).json({ error: 'User already exists' });
-
-  const hashed = await bcrypt.hash(password, 10);
-  const tenantId = req.user.tenant_id || req.user.tenantId;
-  const result = await run(`INSERT INTO users (username, password, role, tenant_id) VALUES (?, ?, ?, ?)`, [username, hashed, role, tenantId || null]);
-  const user = await get(
-    `SELECT users.id, users.username, users.role, users.tenant_id, tenants.name AS tenantName, tenants.subscriptionPlan, tenants.subscriptionStatus
-     FROM users
-     LEFT JOIN tenants ON tenants.id = users.tenant_id
-     WHERE users.id = ?`,
-    [result.lastID]
-  );
-  res.json(publicUser(user));
-});
-
-router.put('/api/users/:id/role', authMiddleware, requireTenant, requireAnyRole(ROLE_GROUPS.MANAGEMENT), async (req, res) => {
-  const { id } = req.params;
-  const { role } = req.body;
-  if (!userRoles.includes(role)) return res.status(400).json({ error: 'Invalid role' });
-  const tenantId = req.user.tenant_id || req.user.tenantId;
-  const existing = await get(`SELECT * FROM users WHERE id = ? AND tenant_id = ?`, [id, tenantId]);
-  if (!existing) return res.status(404).json({ error: 'User not found' });
-  await run(`UPDATE users SET role = ? WHERE id = ? AND tenant_id = ?`, [role, id, tenantId]);
-  const user = await get(
-    `SELECT users.id, users.username, users.role, users.tenant_id, tenants.name AS tenantName, tenants.subscriptionPlan, tenants.subscriptionStatus
-     FROM users
-     LEFT JOIN tenants ON tenants.id = users.tenant_id
-     WHERE users.id = ? AND users.tenant_id = ?`,
-    [id, tenantId]
-  );
-  if (!user) return res.status(404).json({ error: 'User not found' });
-  res.json(publicUser(user));
-});
-
-// Teachers CRUD
 router.get('/api/teachers', authMiddleware, requireTenant, async (req, res) => {
   const rows = await all(`SELECT * FROM teachers WHERE tenant_id = ? ORDER BY id DESC`, [currentTenantId(req)]);
   res.json(rows.map((r) => ({ ...r, data: r.data ? JSON.parse(r.data) : null })));

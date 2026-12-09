@@ -4712,6 +4712,76 @@ async function seedMessageTemplates() {
   );
 }
 
+async function migrateActiveSessionAuthorization() {
+  await addColumnIfMissing('user_sessions', 'authenticated_role', 'TEXT');
+  await addColumnIfMissing('user_sessions', 'tenant_session_epoch', 'INTEGER');
+  await addColumnIfMissing('tenants', 'session_epoch', 'INTEGER NOT NULL DEFAULT 0');
+
+  // Pre-A3a sessions have no record of the role and tenant epoch authenticated at login.
+  await run(`UPDATE user_sessions SET revoked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+    WHERE revoked_at IS NULL AND (authenticated_role IS NULL OR tenant_session_epoch IS NULL)`);
+  await run(`CREATE INDEX IF NOT EXISTS idx_user_sessions_live_tenant
+    ON user_sessions (tenant_id) WHERE revoked_at IS NULL`);
+
+  const differs = isPostgres ? 'IS DISTINCT FROM' : 'IS NOT';
+  const userAuthorizationChanged = `OLD.role ${differs} NEW.role
+    OR OLD.tenant_id ${differs} NEW.tenant_id
+    OR (OLD.is_active ${differs} NEW.is_active AND NEW.is_active ${differs} 1)
+    OR (OLD.deleted_at ${differs} NEW.deleted_at AND NEW.deleted_at IS NOT NULL)`;
+  const tenantAccessLost = `(OLD.status ${differs} NEW.status OR OLD.deleted_at ${differs} NEW.deleted_at)
+    AND (NEW.deleted_at IS NOT NULL OR LOWER(TRIM(COALESCE(NEW.status, ''))) NOT IN ('active', 'trialing'))`;
+  const revokeUser = `UPDATE user_sessions SET revoked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+    WHERE user_id = OLD.id AND tenant_id = OLD.tenant_id AND revoked_at IS NULL`;
+  const revokeTenant = `UPDATE user_sessions SET revoked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+    WHERE tenant_id = OLD.id AND revoked_at IS NULL`;
+
+  if (isPostgres) {
+    await run(`CREATE OR REPLACE FUNCTION revoke_sessions_for_user_lifecycle() RETURNS trigger
+      LANGUAGE plpgsql AS $session_lifecycle$
+      BEGIN
+        ${revokeUser};
+        RETURN NULL;
+      END;
+      $session_lifecycle$`);
+    await run(`CREATE OR REPLACE TRIGGER user_lifecycle_revoke_sessions
+      AFTER UPDATE OF role, tenant_id, is_active, deleted_at ON users
+      FOR EACH ROW WHEN (${userAuthorizationChanged}) EXECUTE FUNCTION revoke_sessions_for_user_lifecycle()`);
+    await run(`CREATE OR REPLACE TRIGGER user_delete_revoke_sessions
+      AFTER DELETE ON users FOR EACH ROW EXECUTE FUNCTION revoke_sessions_for_user_lifecycle()`);
+
+    await run(`CREATE OR REPLACE FUNCTION revoke_sessions_for_tenant_lifecycle() RETURNS trigger
+      LANGUAGE plpgsql AS $session_lifecycle$
+      BEGIN
+        ${revokeTenant};
+        IF TG_OP = 'DELETE' THEN
+          RETURN OLD;
+        END IF;
+        NEW.session_epoch := OLD.session_epoch + 1;
+        RETURN NEW;
+      END;
+      $session_lifecycle$`);
+    await run(`CREATE OR REPLACE TRIGGER tenant_lifecycle_revoke_sessions
+      BEFORE UPDATE OF status, deleted_at ON tenants
+      FOR EACH ROW WHEN (${tenantAccessLost}) EXECUTE FUNCTION revoke_sessions_for_tenant_lifecycle()`);
+    await run(`CREATE OR REPLACE TRIGGER tenant_delete_revoke_sessions
+      BEFORE DELETE ON tenants FOR EACH ROW EXECUTE FUNCTION revoke_sessions_for_tenant_lifecycle()`);
+    return;
+  }
+
+  await run(`CREATE TRIGGER IF NOT EXISTS user_lifecycle_revoke_sessions
+    AFTER UPDATE OF role, tenant_id, is_active, deleted_at ON users
+    FOR EACH ROW WHEN ${userAuthorizationChanged} BEGIN ${revokeUser}; END`);
+  await run(`CREATE TRIGGER IF NOT EXISTS user_delete_revoke_sessions
+    AFTER DELETE ON users FOR EACH ROW BEGIN ${revokeUser}; END`);
+  await run(`CREATE TRIGGER IF NOT EXISTS tenant_lifecycle_revoke_sessions
+    AFTER UPDATE OF status, deleted_at ON tenants FOR EACH ROW WHEN ${tenantAccessLost} BEGIN
+      UPDATE tenants SET session_epoch = OLD.session_epoch + 1 WHERE id = NEW.id;
+      ${revokeTenant};
+    END`);
+  await run(`CREATE TRIGGER IF NOT EXISTS tenant_delete_revoke_sessions
+    AFTER DELETE ON tenants FOR EACH ROW BEGIN ${revokeTenant}; END`);
+}
+
 async function migrateSchema() {
   await createTables();
   // Seed before onboarding backfills metadata, retaining older-schema CLI support.
@@ -4740,6 +4810,7 @@ async function migrateSchema() {
   await migrateFeeFlowHardening();
   await migrateBusinessTenantMetadataColumns();
   await migrateTenantIndexes();
+  await migrateActiveSessionAuthorization();
   await seedOntology();
   await seedMessageTemplates();
 }

@@ -1,5 +1,5 @@
 const express = require('express');
-const { run, get, transaction } = require('../services/db.service');
+const { run, get, transaction, requireBusinessTransaction } = require('../services/db.service');
 const authMiddleware = require('../middleware/auth');
 const { requireTenant } = require('../middleware/tenant');
 const { publicUser } = require('../utils/request');
@@ -24,9 +24,10 @@ const {
   processEmailOutboxRecord,
 } = require('../services/email-outbox.service');
 const { createAuditLog } = require('../services/auditLog.service');
+const { findSession, isTenantAccessEnabled, normalizeStatus } = require('../services/session.service');
 
 const router = express.Router();
-const ACCESS_ENABLED_STATUSES = new Set(['active', 'trialing']);
+const USER_PASSWORD_HASH_SQL = "COALESCE(NULLIF(password_hash, ''), password)";
 const VERIFICATION_EMAIL_TYPES = ['owner_email_verification', 'user_email_verification'];
 const RESEND_COOLDOWN_MS = 60_000;
 const RESEND_RATE_WINDOW_MS = 15 * 60_000;
@@ -58,30 +59,16 @@ class ResendRateLimitError extends Error {
   }
 }
 
+class AuthRequestError extends Error {
+  constructor(status, body) {
+    super(body.error || body.message);
+    this.status = status;
+    this.body = body;
+  }
+}
+
 function normalizeEmail(email) {
   return String(email || '').trim().toLowerCase();
-}
-
-function normalizeStatus(value) {
-  return String(value || '').trim().toLowerCase();
-}
-
-function isAccessEnabledStatus(value) {
-  return ACCESS_ENABLED_STATUSES.has(normalizeStatus(value));
-}
-
-function hasSubscriptionAccess(row) {
-  const value = row?.subscription_access_enabled ?? row?.subscriptionAccessEnabled;
-  if (value !== undefined && value !== null) {
-    return value === true || value === 1 || value === '1' || String(value).toLowerCase() === 'true';
-  }
-
-  return isAccessEnabledStatus(row?.subscription_status || row?.subscriptionStatus);
-}
-
-function isTenantAccessEnabled(row) {
-  return isAccessEnabledStatus(row?.tenant_status || row?.tenantStatus)
-    && hasSubscriptionAccess(row);
 }
 
 function changedOne(result) {
@@ -292,13 +279,15 @@ async function sendPasswordResetTokenEmail({ outboxId }) {
 }
 
 async function createSession(req, user) {
+  requireBusinessTransaction();
   const refreshToken = generateRawToken();
   const sessionId = generateId('ses');
 
   await run(
     `INSERT INTO user_sessions
-      (id, user_id, tenant_id, refresh_token_hash, user_agent, ip_address, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      (id, user_id, tenant_id, refresh_token_hash, user_agent, ip_address, expires_at,
+       authenticated_role, tenant_session_epoch)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       sessionId,
       user.id,
@@ -307,13 +296,26 @@ async function createSession(req, user) {
       req.headers['user-agent'] || null,
       req.ip || null,
       getFutureDate({ days: env.REFRESH_TOKEN_DAYS }),
+      user.role,
+      user.tenant_session_epoch,
     ]
   );
 
   return {
-    accessToken: createAccessToken(user, sessionId),
+    sessionId,
     refreshToken,
   };
+}
+
+async function revokeUserSessions(userId, tenantId, exceptSessionId = null) {
+  requireBusinessTransaction();
+  await run(
+    `UPDATE user_sessions
+     SET revoked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+     WHERE user_id = ? AND tenant_id = ? AND revoked_at IS NULL
+       AND (CAST(? AS TEXT) IS NULL OR id <> ?)`,
+    [userId, tenantId, exceptSessionId, exceptSessionId]
+  );
 }
 
 router.post('/register', async (req, res) => {
@@ -377,67 +379,84 @@ router.post('/login', async (req, res) => {
   try {
     const login = normalizeEmail(req.body.email || req.body.username);
     const { password } = req.body;
-    if (!login || !password) return res.status(400).json({ error: 'Missing credentials' });
+    if (!login || typeof password !== 'string' || !password) {
+      return res.status(400).json({ error: 'Missing credentials' });
+    }
 
-    const user = await get(
-      `SELECT users.*,
-              tenants.name AS tenant_name,
-              tenants.subscriptionPlan AS subscription_plan,
-              tenants.subscriptionStatus AS tenant_subscription_status,
-              tenants.status AS tenant_status,
-              EXISTS (
-                SELECT 1
-                FROM tenant_subscriptions
-                WHERE tenant_subscriptions.tenant_id = tenants.id
-                  AND tenant_subscriptions.deleted_at IS NULL
-                  AND LOWER(tenant_subscriptions.status) IN ('active', 'trialing')
-              ) AS subscription_access_enabled
+    const candidate = await get(
+      `SELECT id, tenant_id, password, password_hash, is_active
        FROM users
-       LEFT JOIN tenants ON tenants.id = users.tenant_id
-       WHERE (LOWER(users.email) = ? OR LOWER(users.username) = ?)
-       AND users.deleted_at IS NULL`,
+       WHERE (LOWER(email) = ? OR LOWER(username) = ?) AND deleted_at IS NULL`,
       [login, login]
     );
-    if (!user) return res.status(401).json({ error: 'Invalid credentials' });
-    const match = await verifyPassword(password, userPasswordHash(user));
-    if (!match) return res.status(401).json({ error: 'Invalid credentials' });
-    if (user.is_active === 0) return res.status(403).json({ error: 'User is inactive' });
-
-    if (
-      user.role === 'owner' &&
-      !user.email_verified_at &&
-      normalizeStatus(user.tenant_status || user.tenantStatus) === 'pending_verification'
-    ) {
-      return res.status(403).json({
-        message: 'Please verify the owner email before signing in.',
-        code: 'EMAIL_VERIFICATION_REQUIRED',
-      });
+    const verifiedHash = userPasswordHash(candidate);
+    if (!verifiedHash || !(await verifyPassword(password, verifiedHash))) {
+      return res.status(401).json({ error: 'Invalid credentials' });
     }
+    if (Number(candidate.is_active) !== 1) return res.status(403).json({ error: 'User is inactive' });
 
-    if (!isTenantAccessEnabled(user)) {
-      return res.status(403).json({
-        error: 'Tenant is inactive',
-        code: 'TENANT_ACCESS_DISABLED',
-      });
-    }
+    const response = await transaction(async () => {
+      // Updating the account with the previously verified hash serializes this
+      // login with password, role and account lifecycle writes on the same row.
+      const authenticated = await run(
+        `UPDATE users SET last_login_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL AND is_active = 1
+           AND ${USER_PASSWORD_HASH_SQL} = ?`,
+        [candidate.id, candidate.tenant_id, verifiedHash]
+      );
+      if (!changedOne(authenticated)) {
+        throw new AuthRequestError(401, { error: 'Invalid credentials' });
+      }
 
-    const session = await createSession(req, user);
-    await run(`UPDATE users SET last_login_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, [user.id]);
+      const user = await get(
+        `SELECT users.id, users.username, users.name, users.email, users.role,
+                users.tenant_id, users.email_verified_at,
+                tenants.name AS tenant_name,
+                tenants.subscriptionPlan AS subscription_plan,
+                tenants.subscriptionStatus AS tenant_subscription_status,
+                tenants.status AS tenant_status,
+                tenants.session_epoch AS tenant_session_epoch,
+                EXISTS (
+                  SELECT 1 FROM tenant_subscriptions
+                  WHERE tenant_subscriptions.tenant_id = tenants.id
+                    AND tenant_subscriptions.deleted_at IS NULL
+                    AND LOWER(tenant_subscriptions.status) IN ('active', 'trialing')
+                ) AS subscription_access_enabled
+         FROM users
+         LEFT JOIN tenants ON tenants.id = users.tenant_id AND tenants.deleted_at IS NULL
+         WHERE users.id = ? AND users.tenant_id = ?`,
+        [candidate.id, candidate.tenant_id]
+      );
 
-    return res.json({
-      token: session.accessToken,
-      accessToken: session.accessToken,
-      refreshToken: session.refreshToken,
-      user: authUser(user),
+      if (user.role === 'owner' && !user.email_verified_at
+          && normalizeStatus(user.tenant_status) === 'pending_verification') {
+        throw new AuthRequestError(403, {
+          message: 'Please verify the owner email before signing in.',
+          code: 'EMAIL_VERIFICATION_REQUIRED',
+        });
+      }
+      if (!isTenantAccessEnabled(user)) {
+        throw new AuthRequestError(403, { error: 'Tenant is inactive', code: 'TENANT_ACCESS_DISABLED' });
+      }
+
+      const { sessionId, refreshToken } = await createSession(req, user);
+      const session = await findSession({ sessionId, userId: user.id, tenantId: user.tenant_id });
+      if (!session?.tenantAccessEnabled) {
+        throw new AuthRequestError(403, { error: 'Tenant access changed. Please sign in again.', code: 'TENANT_ACCESS_DISABLED' });
+      }
+      const accessToken = createAccessToken(user, sessionId);
+      return { token: accessToken, accessToken, refreshToken, user: authUser(user) };
     });
+
+    return res.json(response);
   } catch (error) {
+    if (error instanceof AuthRequestError) return res.status(error.status).json(error.body);
     return res.status(500).json({ error: 'Failed to log in' });
   }
 });
 
 router.post('/refresh', async (req, res) => {
   const { refreshToken } = req.body;
-
   if (!refreshToken) {
     return res.status(401).json({
       message: 'Refresh token required',
@@ -446,82 +465,34 @@ router.post('/refresh', async (req, res) => {
   }
 
   try {
-    const session = await get(
-      `SELECT s.*,
-              u.username,
-              u.name,
-              u.email,
-              u.role,
-              u.email_verified_at,
-              u.is_active,
-              tenants.status AS tenant_status,
-              tenants.subscriptionStatus AS tenant_subscription_status,
-              EXISTS (
-                SELECT 1
-                FROM tenant_subscriptions
-                WHERE tenant_subscriptions.tenant_id = tenants.id
-                  AND tenant_subscriptions.deleted_at IS NULL
-                  AND LOWER(tenant_subscriptions.status) IN ('active', 'trialing')
-              ) AS subscription_access_enabled
-       FROM user_sessions s
-       JOIN users u
-         ON u.id = s.user_id
-        AND u.tenant_id = s.tenant_id
-       JOIN tenants
-         ON tenants.id = s.tenant_id
-        AND tenants.deleted_at IS NULL
-       WHERE s.refresh_token_hash = ?
-       AND s.revoked_at IS NULL
-       AND s.expires_at > ?
-       AND u.deleted_at IS NULL`,
-      [hashToken(refreshToken), new Date().toISOString()]
-    );
-
-    if (
-      !session ||
-      session.is_active === 0 ||
-      !session.email_verified_at ||
-      !isTenantAccessEnabled(session)
-    ) {
+    const session = typeof refreshToken === 'string' && /^[0-9a-f]{64}$/.test(refreshToken)
+      ? await findSession({ refreshTokenHash: hashToken(refreshToken) })
+      : null;
+    if (!session?.emailVerifiedAt || !session.tenantAccessEnabled) {
       return res.status(401).json({
         message: 'Session expired. Please log in again.',
         code: 'SESSION_EXPIRED',
       });
     }
 
-    const accessToken = createAccessToken(
-      {
-        id: session.user_id,
-        username: session.username,
-        email: session.email,
-        role: session.role,
-        tenant_id: session.tenant_id,
-        email_verified_at: session.email_verified_at,
-      },
-      session.id
-    );
-
+    const accessToken = createAccessToken({ ...session, id: session.userId }, session.id);
     return res.json({ accessToken, token: accessToken });
   } catch (error) {
     return res.status(500).json({ message: 'Failed to refresh session' });
   }
 });
 
-router.post('/logout', authMiddleware, requireTenant, async (req, res) => {
-  if (!req.user.sessionId) {
-    return res.json({ message: 'Logged out' });
+router.post('/logout', authMiddleware.forLogout, requireTenant.bound, async (req, res) => {
+  try {
+    await run(
+      `UPDATE user_sessions
+       SET revoked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND user_id = ? AND tenant_id = ? AND revoked_at IS NULL`,
+      [req.user.sessionId, req.user.id, req.user.tenantId]
+    );
+  } catch {
+    return res.status(500).json({ message: 'Unable to revoke session. Please try again.', code: 'LOGOUT_FAILED' });
   }
-
-  await run(
-    `UPDATE user_sessions
-     SET revoked_at = CURRENT_TIMESTAMP,
-         updated_at = CURRENT_TIMESTAMP
-     WHERE id = ?
-     AND user_id = ?
-     AND tenant_id = ?`,
-    [req.user.sessionId, req.user.id, req.user.tenantId]
-  );
-
   return res.json({ message: 'Logged out successfully' });
 });
 
@@ -539,6 +510,7 @@ router.post('/forgot-password', async (req, res) => {
       `SELECT *
        FROM users
        WHERE LOWER(email) = ?
+       AND is_active = 1
        AND deleted_at IS NULL`,
       [email]
     );
@@ -565,75 +537,60 @@ router.post('/forgot-password', async (req, res) => {
 
 router.post('/reset-password', async (req, res) => {
   const { token, newPassword } = req.body;
-
-  if (!token || !newPassword) {
-    return res.status(400).json({
-      message: 'Token and new password are required',
-    });
+  const invalidReset = { message: 'Invalid or expired reset token' };
+  if (typeof token !== 'string' || !token || typeof newPassword !== 'string' || !newPassword) {
+    return res.status(400).json({ message: 'Token and new password are required' });
   }
 
   try {
     validatePasswordStrength(newPassword);
   } catch (error) {
-    return res.status(400).json({
-      message: error.message,
-    });
+    return res.status(400).json({ message: error.message });
   }
 
   try {
-    const resetToken = await get(
-      `SELECT *
-       FROM password_reset_tokens
-       WHERE token_hash = ?
-       AND used_at IS NULL
-       AND revoked_at IS NULL
-       AND expires_at > ?`,
+    const reset = await get(
+      `SELECT id, user_id, tenant_id FROM password_reset_tokens
+       WHERE token_hash = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?`,
       [hashToken(token), new Date().toISOString()]
     );
-
-    if (!resetToken) {
-      return res.status(400).json({
-        message: 'Invalid or expired reset token',
-      });
-    }
+    if (!reset) return res.status(400).json(invalidReset);
 
     const passwordHash = await hashPassword(newPassword);
+    await transaction(async () => {
+      // Acquire the same account write boundary as login before claiming the
+      // single-use recovery token. A lost claim rolls the password write back.
+      const updated = await run(
+        `UPDATE users
+         SET password = ?, password_hash = ?, password_changed_at = CURRENT_TIMESTAMP,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL AND is_active = 1`,
+        [passwordHash, passwordHash, reset.user_id, reset.tenant_id]
+      );
+      if (!changedOne(updated)) throw new AuthRequestError(400, invalidReset);
 
-    await run(
-      `UPDATE users
-       SET password = ?,
-           password_hash = ?,
-           password_changed_at = CURRENT_TIMESTAMP,
-           updated_at = CURRENT_TIMESTAMP
-       WHERE id = ?
-       AND tenant_id = ?`,
-      [passwordHash, passwordHash, resetToken.user_id, resetToken.tenant_id]
-    );
+      const claim = await run(
+        `UPDATE password_reset_tokens
+         SET used_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND user_id = ? AND tenant_id = ?
+           AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?`,
+        [reset.id, reset.user_id, reset.tenant_id, new Date().toISOString()]
+      );
+      if (!changedOne(claim)) throw new AuthRequestError(400, invalidReset);
 
-    await run(
-      `UPDATE password_reset_tokens
-       SET used_at = CURRENT_TIMESTAMP
-       WHERE id = ?`,
-      [resetToken.id]
-    );
-
-    await run(
-      `UPDATE user_sessions
-       SET revoked_at = CURRENT_TIMESTAMP,
-           updated_at = CURRENT_TIMESTAMP
-       WHERE user_id = ?
-       AND tenant_id = ?
-       AND revoked_at IS NULL`,
-      [resetToken.user_id, resetToken.tenant_id]
-    );
-
-    return res.json({
-      message: 'Password reset successfully. Please log in again.',
+      await run(
+        `UPDATE password_reset_tokens
+         SET revoked_at = CURRENT_TIMESTAMP, revoke_reason = 'password_reset'
+         WHERE user_id = ? AND tenant_id = ? AND used_at IS NULL AND revoked_at IS NULL`,
+        [reset.user_id, reset.tenant_id]
+      );
+      await revokeUserSessions(reset.user_id, reset.tenant_id);
     });
+
+    return res.json({ message: 'Password reset successfully. Please log in again.' });
   } catch (error) {
-    return res.status(500).json({
-      message: 'Failed to reset password',
-    });
+    if (error instanceof AuthRequestError) return res.status(error.status).json(error.body);
+    return res.status(500).json({ message: 'Failed to reset password' });
   }
 });
 
@@ -885,7 +842,7 @@ router.post('/resend-verification-request', async (req, res) => {
   }
 });
 
-router.post('/resend-verification', authMiddleware, requireTenant, async (req, res) => {
+router.post('/resend-verification', authMiddleware.allowUnverified, requireTenant, async (req, res) => {
   try {
     const user = await get(
       `SELECT users.*,
@@ -1177,44 +1134,53 @@ router.post('/bootstrap-tenant-admin', async (req, res) => {
 
 router.post('/change-password', authMiddleware, requireTenant, async (req, res) => {
   const { currentPassword, newPassword } = req.body;
-  if (!currentPassword || !newPassword) return res.status(400).json({ error: 'Missing password fields' });
-
+  if (typeof currentPassword !== 'string' || !currentPassword || typeof newPassword !== 'string' || !newPassword) {
+    return res.status(400).json({ error: 'Missing password fields' });
+  }
   try {
     validatePasswordStrength(newPassword);
   } catch (error) {
     return res.status(400).json({ error: error.message });
   }
 
-  const user = await get(`SELECT * FROM users WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL`, [req.user.id, req.user.tenantId]);
-  if (!user) return res.status(404).json({ error: 'User not found' });
+  const { id: userId, tenantId, sessionId } = req.user;
+  const incorrectPassword = { error: 'Current password is incorrect' };
+  try {
+    const user = await get(
+      `SELECT password, password_hash FROM users
+       WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL AND is_active = 1`,
+      [userId, tenantId]
+    );
+    if (!user) return res.status(404).json({ error: 'User not found' });
+    const verifiedHash = userPasswordHash(user);
+    if (!verifiedHash || !(await verifyPassword(currentPassword, verifiedHash))) {
+      return res.status(401).json(incorrectPassword);
+    }
 
-  const match = await verifyPassword(currentPassword, userPasswordHash(user));
-  if (!match) return res.status(401).json({ error: 'Current password is incorrect' });
+    const passwordHash = await hashPassword(newPassword);
+    await transaction(async () => {
+      const updated = await run(
+        `UPDATE users
+         SET password = ?, password_hash = ?, password_changed_at = CURRENT_TIMESTAMP,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL AND is_active = 1
+           AND ${USER_PASSWORD_HASH_SQL} = ?`,
+        [passwordHash, passwordHash, userId, tenantId, verifiedHash]
+      );
+      if (!changedOne(updated)) throw new AuthRequestError(401, incorrectPassword);
 
-  const passwordHash = await hashPassword(newPassword);
-  await run(
-    `UPDATE users
-     SET password = ?,
-         password_hash = ?,
-         password_changed_at = CURRENT_TIMESTAMP,
-         updated_at = CURRENT_TIMESTAMP
-     WHERE id = ?
-     AND tenant_id = ?`,
-    [passwordHash, passwordHash, req.user.id, req.user.tenantId]
-  );
+      const session = await findSession({ sessionId, userId, tenantId });
+      if (!session?.emailVerifiedAt || !session.tenantAccessEnabled) {
+        throw new AuthRequestError(401, { message: 'Session expired. Please log in again.', code: 'SESSION_EXPIRED' });
+      }
+      await revokeUserSessions(userId, tenantId, sessionId);
+    });
 
-  await run(
-    `UPDATE user_sessions
-     SET revoked_at = CURRENT_TIMESTAMP,
-         updated_at = CURRENT_TIMESTAMP
-     WHERE user_id = ?
-     AND tenant_id = ?
-     AND id != ?
-     AND revoked_at IS NULL`,
-    [req.user.id, req.user.tenantId, req.user.sessionId || '']
-  );
-
-  return res.json({ ok: true });
+    return res.json({ ok: true });
+  } catch (error) {
+    if (error instanceof AuthRequestError) return res.status(error.status).json(error.body);
+    return res.status(500).json({ message: 'Failed to change password' });
+  }
 });
 
 module.exports = router;

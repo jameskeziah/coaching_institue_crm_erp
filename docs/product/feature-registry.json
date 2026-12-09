@@ -7371,27 +7371,28 @@
         {
           "path": "server/middleware/auth.js",
           "kind": "security",
-          "detail": "Bearer middleware reads role and email verification from signed access token claims."
+          "detail": "Tenant bearer middleware verifies credential purpose and establishes a live database-backed session principal."
         },
         {
           "path": "server/routes/auth.routes.js",
           "kind": "backend",
-          "detail": "Refresh and credential changes inspect or revoke stored sessions."
+          "detail": "Login and refresh use current session state; logout, password reset and password change revoke sessions at their lifecycle boundaries."
         },
         {
           "path": "server/db.js",
           "kind": "database",
-          "detail": "User session rows include expiry and revocation metadata."
+          "detail": "A3a migration records authenticated roles and institution epochs and couples lifecycle changes to session revocation."
         }
       ],
       "relatedPullRequests": [
         4
       ],
       "knownLimitations": [
-        "Ordinary tenant authorization does not re-read current user role or session revocation before trusting signed claims."
+        "Local candidate only. In-flight requests admitted before a revocation commit may finish under their existing authorization decision.",
+        "Independent review and revision-bound gate evidence are pending. Synthetic results do not establish production readiness."
       ],
       "remainingImplementation": [
-        "Define and enforce revocation policy for access tokens after logout, password reset, account disablement and role changes, with concurrency tests."
+        "Independently review A3a lifecycle and concurrency behavior, then run the full revision-bound gate on the reviewed local candidate commit."
       ],
       "acceptanceCriteria": [
         {
@@ -14532,6 +14533,14 @@
       "date": "2026-12-01",
       "summary": "Record merged-main TX-15 evidence for AC-1. Keep AC-2 open for full high-risk caller verification.",
       "reference": "https://github.com/jameskeziah/coaching_institue_crm_erp/actions/runs/46402449357/job/141792109911"
+    },
+    {
+      "featureId": "IAM-003",
+      "from": "INCOMPLETE",
+      "to": "INCOMPLETE",
+      "date": "2026-12-08",
+      "summary": "Record the local A3a candidate and its review requirements. Acceptance and readiness statuses remain at their baseline values.",
+      "reference": "docs/development/a3a-active-session-authorization.md"
     }
   ]
 }
