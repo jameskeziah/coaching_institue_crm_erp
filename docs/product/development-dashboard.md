@@ -86,4 +86,4 @@ Counts use recorded updates after baseline registration. They measure registry a
 | Month | Updates | Newly complete | Reopened |
 | --- | --- | --- | --- |
 | 2026-11 | 1 | 0 | 0 |
-| 2026-12 | 1 | 0 | 0 |
+| 2026-12 | 2 | 0 | 0 |

@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { getCurrentUser, setStoredUser, removeToken, removeStoredUser } from './api';
+import { getCurrentUser, getToken, logoutSession, setStoredUser, removeToken, removeStoredUser } from './api';
 import { academicMasterPermissions, canAccessModule, canApprove, canApproveCorrections, canDelete, canEditFinance, canManageUsers, canPay, discountPermissions, isAdminRole, normalizeRole } from './rbac';
 
 const AuthContext = createContext({
@@ -22,7 +22,17 @@ export function AuthProvider({ children }) {
     setUserState(nextUser);
   };
 
-  const logout = () => {
+  const logout = async () => {
+    const token = getToken();
+    if (token) {
+      try {
+        await logoutSession();
+      } catch (error) {
+        if (getToken() === token) throw error;
+      }
+    }
+    const currentToken = getToken();
+    if (currentToken && currentToken !== token) return;
     removeToken();
     removeStoredUser();
     setUserState(null);

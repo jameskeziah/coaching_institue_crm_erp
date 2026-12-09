@@ -2,6 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import { verifySyntheticRoleUser } from './verification-role-fixture.mjs';
 
 const workspaceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 dotenv.config({ path: path.join(workspaceRoot, '.env'), quiet: true });
@@ -123,16 +124,19 @@ async function loginAs(username, password) {
 
 async function createRoleUser(adminToken, role, suffix) {
   const roleUsername = `smoke-rbac-${role}-${suffix}`;
+  const roleEmail = `${roleUsername}@example.test`;
   const rolePassword = `SmokeRole${suffix}!`;
   const created = await request('/users', withAuth(adminToken, {
     method: 'POST',
     body: JSON.stringify({
       username: roleUsername,
+      email: roleEmail,
       password: rolePassword,
       role,
     }),
   }));
   if (!created.id || created.role !== role) throw new Error(`Failed to create ${role} smoke user`);
+  await verifySyntheticRoleUser({ id: created.id, email: roleEmail, role, tenantId: created.tenant_id });
   return loginAs(roleUsername, rolePassword);
 }
 

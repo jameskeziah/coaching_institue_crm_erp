@@ -1,4 +1,5 @@
 const apiUrl = __API_URL__;
+const invalidSessionCodes = new Set(['AUTH_REQUIRED', 'INVALID_TOKEN', 'TOKEN_EXPIRED', 'SESSION_EXPIRED']);
 
 export function getToken() {
   return localStorage.getItem('tps_token');
@@ -85,7 +86,8 @@ async function request(path, options = {}) {
   const res = await fetch(`${apiUrl}${path}`, { ...options, headers });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    if (res.status === 401 && /token/i.test(err.error || '')) {
+    if (res.status === 401 && token && getToken() === token
+      && (invalidSessionCodes.has(err.code) || /token/i.test(err.error || ''))) {
       removeToken();
       removeStoredUser();
       if (typeof window !== 'undefined') {
@@ -102,6 +104,10 @@ async function request(path, options = {}) {
 
 export function login(username, password) {
   return request('/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) });
+}
+
+export function logoutSession() {
+  return request('/auth/logout', { method: 'POST' });
 }
 
 export function register(username, password) {
@@ -122,6 +128,10 @@ export function acceptOwnerRecovery(payload) {
 
 export function verifyEmail(token) {
   return request('/auth/verify-email', { method: 'POST', body: JSON.stringify({ token }) });
+}
+
+export function resendVerificationEmail() {
+  return request('/auth/resend-verification', { method: 'POST' });
 }
 
 async function platformRequest(path, options = {}) {
