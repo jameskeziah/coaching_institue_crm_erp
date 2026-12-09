@@ -7355,14 +7355,14 @@
         "approval": "APPROVED",
         "reference": "Priority 1 security checklist and Phase A06 verified-owner and identity lifecycle"
       },
-      "status": "INCOMPLETE",
+      "status": "COMPLETE",
       "frontend": "NOT_BUILT",
       "backend": "PARTIAL",
       "database": "PARTIAL",
       "security": "PARTIAL",
       "rbac": "UNVERIFIED",
       "integration": "PARTIAL",
-      "testing": "UNVERIFIED",
+      "testing": "COMPLETE",
       "productionReadiness": "UNVERIFIED",
       "dependencies": [
         "IAM-002"
@@ -7382,35 +7382,77 @@
           "path": "server/db.js",
           "kind": "database",
           "detail": "A3a migration records authenticated roles and institution epochs and couples lifecycle changes to session revocation."
+        },
+        {
+          "path": "server/tests/active-session.postgres.test.js",
+          "kind": "test",
+          "detail": "Mounted PostgreSQL checks for logout, disablement, reactivation, denied writes, role transitions and logout failure recovery."
+        },
+        {
+          "path": "server/tests/active-session.sqlite.test.js",
+          "kind": "test",
+          "detail": "Mounted SQLite checks for logout, account and role revocation, reactivation and atomic rollback."
+        },
+        {
+          "path": "server/tests/active-session-races.test.js",
+          "kind": "test",
+          "detail": "Deterministic PostgreSQL races for refresh and logout, credential expiry at admission, reset and login, and institution lifecycle changes."
+        },
+        {
+          "path": "server/tests/active-session-migration.postgres.test.js",
+          "kind": "test",
+          "detail": "PostgreSQL upgrade, legacy-session invalidation, repeat migration and late-failure rollback."
+        },
+        {
+          "path": "server/tests/active-session-migration.sqlite.test.js",
+          "kind": "test",
+          "detail": "SQLite upgrade, legacy-session invalidation, repeat migration and late-failure rollback."
         }
       ],
       "relatedPullRequests": [
-        4
+        4,
+        19
       ],
       "knownLimitations": [
-        "Local candidate only. In-flight requests admitted before a revocation commit may finish under their existing authorization decision.",
-        "Independent review and revision-bound gate evidence are pending. Synthetic results do not establish production readiness."
+        "Requests admitted before a revocation commit may finish. A concurrent refresh may return a credential that a subsequent protected request rejects.",
+        "Authenticated password change keeps the still-valid initiating session and revokes siblings. A subscription-only eligibility lapse blocks access and refresh while ineligible and may leave sessions valid after eligibility returns.",
+        "Platform administrator session lifecycle remains a separate scope. Legacy tenant credentials and sessions affected by role changes require fresh sign-in.",
+        "Evidence covers the accepted synthetic local and hosted CI scope. Staging acceptance, production readiness and release authorization remain separate. The retained A1 and A2a limitations apply.",
+        "The 34 previously reported dependency advisories are deferred for separate triage. Exploitability has not been established."
       ],
-      "remainingImplementation": [
-        "Independently review A3a lifecycle and concurrency behavior, then run the full revision-bound gate on the reviewed local candidate commit."
-      ],
+      "remainingImplementation": [],
       "acceptanceCriteria": [
         {
           "id": "AC-1",
           "description": "A logged-out or disabled session cannot use its former access privileges beyond the explicitly accepted policy.",
-          "result": "UNVERIFIED"
+          "result": "PASSED"
         },
         {
           "id": "AC-2",
           "description": "A role downgrade affects protected writes consistently in already-open sessions.",
-          "result": "UNVERIFIED"
+          "result": "PASSED"
         }
       ],
-      "verification": [],
+      "verification": [
+        {
+          "criterionId": "AC-1",
+          "kind": "acceptance-test",
+          "reference": "Mounted logout and disablement cases verify committed revocation and rejection of subsequent protected writes and refresh. Reactivation requires fresh sign-in. The in-flight write and refresh/logout barriers verify the accepted admission boundary. https://github.com/jameskeziah/coaching_institue_crm_erp/actions/runs/48266112452/job/148171868989",
+          "commit": "3c8814ed90bda60330878516f16a0a646b36d5fe",
+          "date": "2026-12-09"
+        },
+        {
+          "criterionId": "AC-2",
+          "kind": "acceptance-test",
+          "reference": "The mounted downgrade and re-upgrade case rejects protected user writes from old sessions and verifies no user row was inserted. The accountant-to-teacher case rejects old access at the shared protection boundary and rejects old refresh. https://github.com/jameskeziah/coaching_institue_crm_erp/actions/runs/48266112452/job/148171868989",
+          "commit": "3c8814ed90bda60330878516f16a0a646b36d5fe",
+          "date": "2026-12-09"
+        }
+      ],
       "priority": "P0",
       "targetReleasePhase": "A",
-      "lastVerifiedCommit": null,
-      "lastVerifiedDate": null
+      "lastVerifiedCommit": "3c8814ed90bda60330878516f16a0a646b36d5fe",
+      "lastVerifiedDate": "2026-12-09"
     },
     {
       "id": "IAM-004",
@@ -14541,6 +14583,14 @@
       "date": "2026-12-08",
       "summary": "Record the local A3a candidate and its review requirements. Acceptance and readiness statuses remain at their baseline values.",
       "reference": "docs/development/a3a-active-session-authorization.md"
+    },
+    {
+      "featureId": "IAM-003",
+      "from": "INCOMPLETE",
+      "to": "COMPLETE",
+      "date": "2026-12-09",
+      "summary": "Reconcile owner acceptance of A3a as PASS_WITH_LIMITATIONS. AC-1, AC-2 and testing are verified at the merged implementation revision. Staging and production readiness require separate evidence.",
+      "reference": "https://github.com/jameskeziah/coaching_institue_crm_erp/actions/runs/48266112452/job/148171868989"
     }
   ]
 }

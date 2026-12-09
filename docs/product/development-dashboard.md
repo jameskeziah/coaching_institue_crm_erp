@@ -6,7 +6,7 @@ Inventory totals include parents and leaves. Module and phase metrics use leaf r
 
 | Records | COMPLETE | PARTIAL | INCOMPLETE | NOT_BUILT | UNVERIFIED |
 | --- | --- | --- | --- | --- | --- |
-| 183 | 2 | 155 | 12 | 13 | 1 |
+| 183 | 3 | 155 | 11 | 13 | 1 |
 
 ## Modules
 
@@ -49,7 +49,7 @@ Inventory totals include parents and leaves. Module and phase metrics use leaf r
 | Platform administration / Administration console | 5 | 0 | 4 | 1 | 0 | 0 | 0 | 0 | 0 |
 | Platform administration / SaaS administration | 5 | 0 | 3 | 0 | 2 | 0 | 0 | 0 | 0 |
 | Platform foundation / Feature governance | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| Platform foundation / Identity and RBAC | 7 | 0 | 6 | 1 | 0 | 0 | 0 | 0 | 0 |
+| Platform foundation / Identity and RBAC | 7 | 1 | 6 | 0 | 0 | 0 | 0 | 1 | 0 |
 | Platform foundation / Institute onboarding | 4 | 0 | 3 | 1 | 0 | 0 | 0 | 0 | 0 |
 | Platform foundation / Messaging infrastructure | 5 | 0 | 5 | 0 | 0 | 0 | 0 | 0 | 0 |
 | Platform foundation / Multi-tenant foundation | 6 | 1 | 5 | 0 | 0 | 0 | 0 | 1 | 0 |
@@ -65,7 +65,7 @@ Inventory totals include parents and leaves. Module and phase metrics use leaf r
 | 6 | 10 | 0 | 7 | 1 | 2 | 0 | 0 | 0 | 0 |
 | 7 | 9 | 0 | 6 | 1 | 2 | 0 | 0 | 0 | 0 |
 | 8 | 4 | 0 | 3 | 0 | 1 | 0 | 0 | 0 | 0 |
-| A | 39 | 2 | 30 | 5 | 1 | 1 | 0 | 2 | 0 |
+| A | 39 | 3 | 30 | 4 | 1 | 1 | 0 | 3 | 0 |
 | B | 44 | 0 | 37 | 4 | 3 | 0 | 0 | 0 | 0 |
 | UNSCHEDULED | 12 | 0 | 12 | 0 | 0 | 0 | 0 | 0 | 0 |
 
@@ -77,7 +77,7 @@ Inventory totals include parents and leaves. Module and phase metrics use leaf r
 
 | Passed criteria | Failed criteria | Unverified criteria | Leaves with known limitations |
 | --- | --- | --- | --- |
-| 34 | 0 | 184 | 153 |
+| 36 | 0 | 182 | 153 |
 
 ## Development history by month
 
@@ -86,4 +86,4 @@ Counts use recorded updates after baseline registration. They measure registry a
 | Month | Updates | Newly complete | Reopened |
 | --- | --- | --- | --- |
 | 2026-11 | 1 | 0 | 0 |
-| 2026-12 | 2 | 0 | 0 |
+| 2026-12 | 3 | 1 | 0 |
