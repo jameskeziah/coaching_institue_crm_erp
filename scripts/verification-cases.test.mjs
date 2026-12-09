@@ -27,16 +27,23 @@ test('reviewed manifest retains every required baseline suite with unique case i
   assert.equal(acceptedBaseline.length, 188);
   assert.equal(createHash('sha256').update(JSON.stringify(acceptedBaseline)).digest('hex'),
     'a1666effd90f455ca19dd586b6292b5f4aa2049c254ec23616a23ae13df10b76');
-  assert.equal(manifest.suites.length, 25);
+
+  // Pin the accepted A3b baseline at a9b40b684c6b19a9dd025b46bdf6db8ca13455cc.
+  const acceptedA3bBaseline = manifest.suites.slice(0, 25).flatMap(({ stage, file, engine, runner, cases }) =>
+    cases.map(title => [stage, file, engine, runner, title]));
+  assert.equal(acceptedA3bBaseline.length, 191);
+  assert.equal(createHash('sha256').update(JSON.stringify(acceptedA3bBaseline)).digest('hex'),
+    '3ef4534046a3528b505be099af508e7ceed93f39793ff1a5f5c1f8d8bf460e93');
+  assert.equal(manifest.suites.length, 26);
 
   const { sha256, expectedCases } = loadVerificationCaseManifest(workspaceRoot);
   assert.match(sha256, /^[a-f0-9]{64}$/);
   assert.deepEqual(Object.fromEntries(Object.entries(expectedCases).map(([stage, cases]) => [stage, cases.length])), {
     'test:postgres:fixture-safety': 13, 'product:test': 7, 'test:postgres:migrations': 9, 'test:tenant-isolation': 87,
-    'test:mail': 26, 'test:authz': 40, 'test:imports': 6, 'test:ui': 3,
+    'test:mail': 26, 'test:authz': 40, 'test:imports': 6, 'test:ui': 11,
   });
   const allCases = Object.values(expectedCases).flat();
-  assert.equal(new Set(allCases).size, 191);
+  assert.equal(new Set(allCases).size, 199);
   assert.equal(expectedCases['test:imports'].filter(id => id.includes('::postgres::')).length, 3);
   assert.equal(expectedCases['test:imports'].filter(id => id.includes('::sqlite::')).length, 3);
   assert.equal(expectedCases['test:tenant-isolation'].filter(id => id.includes('::postgres::')).length, 55);

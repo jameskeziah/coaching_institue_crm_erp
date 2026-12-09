@@ -78,7 +78,7 @@ export function getCurrentUser() {
   return decodeToken(token);
 }
 
-async function request(path, options = {}) {
+async function request(path, options = {}, readSuccess = res => res.json().catch(() => ({}))) {
   const headers = options.headers || {};
   headers['Content-Type'] = 'application/json';
   const token = getToken();
@@ -99,7 +99,7 @@ async function request(path, options = {}) {
     }
     throw err;
   }
-  return res.json().catch(() => ({}));
+  return readSuccess(res);
 }
 
 export function login(username, password) {
@@ -107,7 +107,13 @@ export function login(username, password) {
 }
 
 export function logoutSession() {
-  return request('/auth/logout', { method: 'POST' });
+  return request('/auth/logout', { method: 'POST' }, async res => {
+    const body = await res.json().catch(() => null);
+    if (res.status !== 200 || body?.message !== 'Logged out successfully') {
+      throw new Error('Invalid logout acknowledgement');
+    }
+    return body;
+  });
 }
 
 export function register(username, password) {

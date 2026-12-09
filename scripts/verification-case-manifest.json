@@ -393,6 +393,22 @@
         "PostgreSQL guardian import commit and business reversal are atomic",
         "PostgreSQL fee opening-balance import commit and business reversal are atomic"
       ]
+    },
+    {
+      "stage": "test:ui",
+      "file": "tests/ui/app.spec.js",
+      "engine": "sqlite-backed-app/chromium",
+      "runner": "playwright:chromium",
+      "cases": [
+        "staff login reload and logout revoke access and refresh credentials",
+        "counsellor browser navigation respects existing role permissions",
+        "logout network and server failures preserve the session and permit retry",
+        "lost logout acknowledgement recovers through an already revoked session",
+        "revoked and expired credentials recover to browser sign in",
+        "delayed old session rejection cannot invalidate a newer browser session",
+        "invalid logout acknowledgements do not falsely confirm sign out",
+        "real synthetic email verification rejects invalid links and verifies the intended account"
+      ]
     }
   ]
 }
