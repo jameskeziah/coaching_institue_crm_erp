@@ -24,7 +24,7 @@
     "email:outbox:process": "node scripts/process-email-outbox.mjs",
     "test:mail": "node --test server/tests/mail.service.integration.test.js server/tests/email-outbox.lifecycle.test.js",
     "test:authz": "node --test server/tests/student-followups.authorization.test.js server/tests/active-session-token.test.js server/tests/active-session.postgres.test.js server/tests/active-session.sqlite.test.js server/tests/active-session-races.test.js",
-    "test:imports": "node --test server/tests/imports.transaction.test.js",
+    "test:imports": "node --test server/tests/imports.transaction.test.js server/tests/imports.postgres.transaction.test.js",
     "test:postgres:fixture-safety": "node --test server/tests/a1-transaction-fixture.test.js",
     "test:postgres:migrations": "node --test server/tests/postgres-migrations.test.js server/tests/active-session-migration.postgres.test.js server/tests/active-session-migration.sqlite.test.js",
     "test:tenant-isolation": "node --test server/tests/legacy-academic.tenant.test.js server/tests/payment-webhook.tenant.test.js server/tests/receipt-pdf.tenant.test.js server/tests/a1-transaction-ownership.test.js server/tests/a1-transaction-compatibility.test.js server/tests/a1-transaction-postgres.test.js",
