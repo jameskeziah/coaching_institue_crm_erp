@@ -1798,17 +1798,22 @@ Sign in tenant users, refresh short-lived JWT access through stored sessions and
 
 Recheck account and session state when supplied credentials may be stale.
 
-**Platform foundation / Identity and access / Identity and RBAC** · INCOMPLETE · APPROVED
+**Platform foundation / Identity and access / Identity and RBAC** · COMPLETE · APPROVED
 
 **Source evidence**
 
 - [server/middleware/auth.js](../../server/middleware/auth.js) · security · Tenant bearer middleware verifies credential purpose and establishes a live database-backed session principal.
 - [server/routes/auth.routes.js](../../server/routes/auth.routes.js) · backend · Login and refresh use current session state; logout, password reset and password change revoke sessions at their lifecycle boundaries.
 - [server/db.js](../../server/db.js) · database · A3a migration records authenticated roles and institution epochs and couples lifecycle changes to session revocation.
+- [server/tests/active-session.postgres.test.js](../../server/tests/active-session.postgres.test.js) · test · Mounted PostgreSQL checks for logout, disablement, reactivation, denied writes, role transitions and logout failure recovery.
+- [server/tests/active-session.sqlite.test.js](../../server/tests/active-session.sqlite.test.js) · test · Mounted SQLite checks for logout, account and role revocation, reactivation and atomic rollback.
+- [server/tests/active-session-races.test.js](../../server/tests/active-session-races.test.js) · test · Deterministic PostgreSQL races for refresh and logout, credential expiry at admission, reset and login, and institution lifecycle changes.
+- [server/tests/active-session-migration.postgres.test.js](../../server/tests/active-session-migration.postgres.test.js) · test · PostgreSQL upgrade, legacy-session invalidation, repeat migration and late-failure rollback.
+- [server/tests/active-session-migration.sqlite.test.js](../../server/tests/active-session-migration.sqlite.test.js) · test · SQLite upgrade, legacy-session invalidation, repeat migration and late-failure rollback.
 
 **Related pull requests**
 
-[#4](https://github.com/jameskeziah/coaching_institue_crm_erp/pull/4)
+[#4](https://github.com/jameskeziah/coaching_institue_crm_erp/pull/4); [#19](https://github.com/jameskeziah/coaching_institue_crm_erp/pull/19)
 
 ### IAM-004 · Password change and recovery
 
